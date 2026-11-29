@@ -17,10 +17,11 @@ namespace Multiplayer.Client.Patches
         public static bool useLocalIdsOverride;
 
         private static bool UseLocalIds => Multiplayer.Client != null && UseLocalIdsFor(
-            useLocalIdsOverride, Multiplayer.InInterface, Current.ProgramState == ProgramState.Entry, UnityData.IsInMainThread);
+            useLocalIdsOverride, Multiplayer.InInterface, Current.ProgramState == ProgramState.Entry,
+            UnityData.IsInMainThread, LoadGameMarker.IsLoadingThread);
 
-        public static bool UseLocalIdsFor(bool overrideOn, bool inInterface, bool entry, bool mainThread) =>
-            global::Multiplayer.Client.Util.LocalIdRule.UseLocal(overrideOn, inInterface, entry, mainThread, !LabOff.Row(514));
+        public static bool UseLocalIdsFor(bool overrideOn, bool inInterface, bool entry, bool mainThread, bool isLoadGameThread = false) =>
+            global::Multiplayer.Client.Util.LocalIdRule.UseLocal(overrideOn, inInterface, entry, mainThread, !LabOff.Row(514), isLoadGameThread);
 
         private static bool startLogged;
 

@@ -232,9 +232,24 @@ namespace Multiplayer.Client
     static class LoadGameMarker
     {
         public static bool loading;
+        public static int loadingThreadId;
 
-        static void Prefix() => loading = true;
-        static void Finalizer() => loading = false;
+        public static bool IsLoadingThread =>
+            loading && loadingThreadId == System.Threading.Thread.CurrentThread.ManagedThreadId;
+
+        [HarmonyPriority(Priority.First)]
+        static void Prefix()
+        {
+            loading = true;
+            loadingThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+        }
+
+        [HarmonyPriority(Priority.Last)]
+        static void Finalizer()
+        {
+            loading = false;
+            loadingThreadId = 0;
+        }
     }
 
     [HarmonyPatch(typeof(Root_Play), nameof(Root_Play.Start))]

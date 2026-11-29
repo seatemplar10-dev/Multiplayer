@@ -33,4 +33,19 @@ public class UniqueIdsOffThreadTest
         LocalIdRule.UseLocal(false, true, false, true, true).Should().BeTrue();
         LocalIdRule.UseLocal(false, false, true, true, true).Should().BeTrue();
     }
+
+    [Test]
+    public void AsyncLoadGameThreadKeepsRealIds()
+    {
+        // Joiner/replay runs Game.LoadGame() on the LongEvent loader thread (!mainThread), possibly starting from Entry:
+        // must allocate real synced IDs just like the host's LoadInMainThread().
+        LocalIdRule.UseLocal(false, false, false, false, true, isLoadGameThread: true).Should().BeFalse();
+        LocalIdRule.UseLocal(false, false, true, false, true, isLoadGameThread: true).Should().BeFalse();
+    }
+
+    [Test]
+    public void ExplicitOverrideWinsEvenOnLoadGameThread()
+    {
+        LocalIdRule.UseLocal(true, false, false, false, true, isLoadGameThread: true).Should().BeTrue();
+    }
 }
