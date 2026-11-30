@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -103,9 +104,83 @@ public static class SettingsStoreHash
         return map;
     }
 
+    public const int ChunkSize = 32768;
+
     public static string Pack(string[] lines) => string.Join("\n", lines);
     public static string[] Unpack(string payload) =>
         string.IsNullOrEmpty(payload) ? [] : payload.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
+    /// Computes the 32-byte SHA-256 digest of the sorted settings lines.
+    /// </summary>
+    public static byte[] ComputeDigest(string[] lines)
+    {
+        var sorted = lines == null || lines.Length == 0
+            ? []
+            : lines.OrderBy(s => s, StringComparer.Ordinal).ToArray();
+        using var sha = SHA256.Create();
+        return sha.ComputeHash(Encoding.UTF8.GetBytes(Pack(sorted)));
+    }
+
+    public static bool DigestsEqual(byte[] a, byte[] b) =>
+        a != null && b != null && a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+
+    /// <summary>
+    /// Compresses packed settings lines with GZip for mismatch diagnostics.
+    /// </summary>
+    public static byte[] PackGzip(string[] lines)
+    {
+        var raw = Encoding.UTF8.GetBytes(Pack(lines ?? []));
+        using var output = new MemoryStream();
+        using (var gz = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            gz.Write(raw, 0, raw.Length);
+        return output.ToArray();
+    }
+
+    public static string[] UnpackGzip(byte[] compressed)
+    {
+        if (compressed == null || compressed.Length == 0) return [];
+        using var input = new MemoryStream(compressed);
+        using var gz = new GZipStream(input, CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        gz.CopyTo(output);
+        return Unpack(Encoding.UTF8.GetString(output.ToArray()));
+    }
+
+    public static List<byte[]> SplitChunks(byte[] data, int chunkSize = ChunkSize)
+    {
+        if (data == null || data.Length == 0)
+            return [[]];
+
+        var count = (data.Length + chunkSize - 1) / chunkSize;
+        var chunks = new List<byte[]>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int start = i * chunkSize;
+            int len = Math.Min(chunkSize, data.Length - start);
+            var chunk = new byte[len];
+            Buffer.BlockCopy(data, start, chunk, 0, len);
+            chunks.Add(chunk);
+        }
+        return chunks;
+    }
+
+    public static byte[] CombineChunks(IReadOnlyList<byte[]> chunks)
+    {
+        int total = 0;
+        for (int i = 0; i < chunks.Count; i++)
+            total += chunks[i].Length;
+
+        var combined = new byte[total];
+        int offset = 0;
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            var part = chunks[i];
+            Buffer.BlockCopy(part, 0, combined, offset, part.Length);
+            offset += part.Length;
+        }
+        return combined;
+    }
 
     // "Config/Mod_*.xml", "HugsLib", "MSF", "own" for the report
     public static string Kind(string rel) =>

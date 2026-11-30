@@ -21,6 +21,46 @@ public class SerializationTest
     }
 
     [Test]
+    public void LargeStringOver32KiB_RoundTripsAndEnforcesSymmetric256KiBLimit()
+    {
+        Assert.That(ByteReader.DefaultMaxStringLen, Is.EqualTo(262144));
+
+        // Regression for row 512: 41,836-byte payload previously failed with String too long (41836>32767)
+        var row512Sized = new string('a', 41836);
+        var w = new ByteWriter();
+        w.WriteString(row512Sized);
+        Assert.That(new ByteReader(w.ToArray()).ReadString(), Is.EqualTo(row512Sized));
+
+        var lw = new LoggingByteWriter();
+        lw.WriteString(row512Sized);
+        Assert.That(new LoggingByteReader(lw.ToArray()).ReadStringNullable(), Is.EqualTo(row512Sized));
+
+        var ser = new SyncSerialization(new TestTypeHelper());
+        Assert.That(RoundtripSerialization(ser, row512Sized), Is.EqualTo(row512Sized));
+
+        // Exact 262,144 UTF-8 byte boundary succeeds on write and read
+        var maxAscii = new string('z', ByteReader.DefaultMaxStringLen);
+        var maxWriter = new ByteWriter();
+        maxWriter.WriteString(maxAscii);
+        Assert.That(new ByteReader(maxWriter.ToArray()).ReadString(), Is.EqualTo(maxAscii));
+
+        // 262,145 UTF-8 bytes fails symmetrically on write (ByteWriter/LoggingByteWriter) and read (ByteReader)
+        var overAscii = new string('z', ByteReader.DefaultMaxStringLen + 1);
+        Assert.Throws<WriterException>(() => new ByteWriter().WriteString(overAscii));
+        Assert.Throws<WriterException>(() => new LoggingByteWriter().WriteString(overAscii));
+
+        // Multi-byte UTF-8: char count < 262,144, UTF-8 byte count == 262,147 > 262,144
+        var overMultiByte = new string('€', 87382) + "a"; // 87382 * 3 + 1 = 262,147 UTF-8 bytes
+        Assert.Throws<WriterException>(() => new ByteWriter().WriteString(overMultiByte));
+
+        var rawOver = new ByteWriter();
+        rawOver.WritePrefixedBytes(System.Text.Encoding.UTF8.GetBytes(overAscii));
+        Assert.Throws<ReaderException>(() => new ByteReader(rawOver.ToArray()).ReadString());
+        Assert.Throws<ReaderException>(() => new ByteReader(rawOver.ToArray()).ReadStringNullable());
+        Assert.Throws<ReaderException>(() => new LoggingByteReader(rawOver.ToArray()).ReadStringNullable());
+    }
+
+    [Test]
     public void StringList()
     {
         var ser = new SyncSerialization(new TestTypeHelper());

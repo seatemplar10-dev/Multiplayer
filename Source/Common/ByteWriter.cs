@@ -77,9 +77,22 @@ namespace Multiplayer.Common
             stream.Write(buffer, offset, length);
         }
 
-        public virtual ByteWriter WriteString(string? s)
+        public virtual ByteWriter WriteString(string? s) => WriteStringInternal(s, ByteReader.DefaultMaxStringLen);
+
+        public virtual ByteWriter WriteString(string? s, int maxLen) => WriteStringInternal(s, maxLen);
+
+        private ByteWriter WriteStringInternal(string? s, int maxLen)
         {
-            WritePrefixedBytes(s == null ? null : Encoding.UTF8.GetBytes(s));
+            if (s == null)
+            {
+                WritePrefixedBytes(null);
+                return this;
+            }
+
+            byte[] bytes = Encoding.UTF8.GetBytes(s);
+            if (bytes.Length > maxLen)
+                throw new WriterException($"String too long ({bytes.Length}>{maxLen})");
+            WritePrefixedBytes(bytes);
             return this;
         }
 

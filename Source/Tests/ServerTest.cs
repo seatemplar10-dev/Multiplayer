@@ -125,6 +125,56 @@ public class ServerTest
         Assert.That(server.worldData.CreatingJoinPoint, Is.False);
     }
 
+    [Test]
+    public void ShouldPauseForPlayers_AllowsUpTo300TicksBehind_AndPausesAbove300()
+    {
+        var server = MultiplayerServer.instance = new MultiplayerServer(new ServerSettings { gameName = "Test" });
+        teardownActions.Add(() => MultiplayerServer.instance = null);
+        var conn = new RecordingConnection("alice");
+        conn.ChangeState(ConnectionStateEnum.ServerPlaying);
+        var player = new ServerPlayer(1, conn)
+        {
+            status = PlayerStatus.Playing,
+            ticksBehind = 95,
+            ticksBehindReceivedAt = 0
+        };
+        conn.serverPlayer = player;
+        server.playerManager.Players.Add(player);
+
+        var behind = new List<ServerPlayer>();
+        Assert.That(server.ShouldPauseForPlayers(behind, out _), Is.False);
+        Assert.That(behind, Is.Empty);
+
+        player.ticksBehind = 300;
+        Assert.That(server.ShouldPauseForPlayers(behind, out _), Is.False);
+
+        player.ticksBehind = 301;
+        Assert.That(server.ShouldPauseForPlayers(behind, out _), Is.True);
+        Assert.That(behind, Is.EqualTo(new[] { player }));
+    }
+
+    [Test]
+    public void PauseLogThrottle_LogsOnStateChangeAndEvery5Seconds()
+    {
+        var throttle = new MultiplayerServer.PauseLogThrottle();
+        const string msgA = "Simulation paused because some players are too far behind: Alice";
+        const string msgB = "Simulation paused because some players are too far behind: Alice, Bob";
+
+        // Initial pause logs immediately
+        Assert.That(throttle.NextLog(msgA, 0), Is.EqualTo(msgA));
+        // Repeated polls within 5s are suppressed
+        Assert.That(throttle.NextLog(msgA, 30), Is.Null);
+        Assert.That(throttle.NextLog(msgA, 4999), Is.Null);
+        // Logs again once 5000ms elapsed
+        Assert.That(throttle.NextLog(msgA, 5000), Is.EqualTo(msgA));
+        Assert.That(throttle.NextLog(msgA, 6000), Is.Null);
+        // State/player change logs immediately
+        Assert.That(throttle.NextLog(msgB, 6100), Is.EqualTo(msgB));
+        // Resume clears state so a subsequent pause logs immediately
+        Assert.That(throttle.NextLog(null, 6200), Is.Null);
+        Assert.That(throttle.NextLog(msgA, 6300), Is.EqualTo(msgA));
+    }
+
     private void ConnectClient(int port, Type joiningStateType)
     {
         var clientListener = new TestNetListener(joiningStateType);

@@ -50,12 +50,12 @@ namespace Multiplayer.Client
             return Log.NodePassthrough("short: ", base.ReadShort());
         }
 
-        public override string? ReadStringNullable(int maxLen = 32767)
+        public override string? ReadStringNullable(int maxLen = DefaultMaxStringLen)
         {
             return Log.NodePassthrough("string?: ", base.ReadStringNullable(maxLen));
         }
 
-        public override string ReadString(int maxLen = 32767)
+        public override string ReadString(int maxLen = DefaultMaxStringLen)
         {
             return Log.NodePassthrough("string: ", base.ReadString(maxLen));
         }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Multiplayer.Common.Networking.Packet;
 
 namespace Multiplayer.Common
@@ -71,13 +72,13 @@ namespace Multiplayer.Common
         // use smaller sizes so that we have more control over them.
         public const int MaxFragmentPacketSize = 1024;
         // Max size of a packet that can be sent fragmented. It is not possible to send any packets larger than this.
-        public const int MaxFragmentPacketTotalSize = 33_554_432;
+        public const int MaxFragmentPacketTotalSize = 268_435_456;
 
         private const int FragNone = 0x0;
         private const int FragMore = 0x40;
         private const int FragEnd  = 0x80;
 
-        private byte sendFragId;
+        private int sendFragId;
 
         // All fragmented packets need to be sent from the same thread
         public void SendFragmented(Packets id, byte[] message)
@@ -94,8 +95,8 @@ namespace Multiplayer.Common
 
             // every packet has an additional 2 bytes of overhead
             const int maxFragmentSize = MaxFragmentPacketSize - 2;
-            // the first packet has an additional 6 bytes of overhead
-            var totalLength = message.Length + 6;
+            // the first packet has an additional 8 bytes of overhead (4-byte fragParts + 4-byte message.Length)
+            long totalLength = (long)message.Length + 8;
             if (totalLength > MaxFragmentPacketTotalSize)
             {
                 throw new PacketSendException(
@@ -103,15 +104,15 @@ namespace Multiplayer.Common
             }
 
             // Divide rounding up
-            var fragParts = (totalLength + maxFragmentSize - 1) / maxFragmentSize;
-            var fragId = sendFragId++;
+            var fragParts = (int)((totalLength + maxFragmentSize - 1) / maxFragmentSize);
+            var fragId = unchecked((byte)(Interlocked.Increment(ref sendFragId) - 1));
             int read = 0;
             var writer = new ByteWriter(MaxFragmentPacketSize);
             while (read < message.Length)
             {
-                // 1st packet contains 6 bytes of extra metadata.
+                // 1st packet contains 8 bytes of extra metadata.
                 int len = read == 0
-                    ? Math.Min(maxFragmentSize - 6, message.Length - read)
+                    ? Math.Min(maxFragmentSize - 8, message.Length - read)
                     : Math.Min(maxFragmentSize, message.Length - read);
                 int fragState = (read + len >= message.Length) ? FragEnd : FragMore;
                 byte headerByte = (byte)((Convert.ToByte(id) & 0x3F) | fragState);
@@ -123,7 +124,7 @@ namespace Multiplayer.Common
                 // Send the message length with the first packet
                 if (read == 0)
                 {
-                    writer.WriteUShort(Convert.ToUInt16(fragParts));
+                    writer.WriteInt32(fragParts);
                     writer.WriteUInt32(Convert.ToUInt32(message.Length));
                 }
 
@@ -160,8 +161,8 @@ namespace Multiplayer.Common
                 ServerLog.Error($"Packet was not fully consumed: {msgId}, msg len: {msgLen}");
         }
 
-        private const int MaxFragmentedPackets = 1;
-        private readonly List<(/* fragId */ byte, FragmentedPacket)> fragments = [];
+        public const int MaxFragmentedPackets = 16;
+        private readonly List<(Packets Id, byte FragId, FragmentedPacket Packet)> fragments = [];
 
         protected virtual void HandleReceiveMsg(int msgId, int fragState, ByteReader reader, bool reliable)
         {
@@ -193,7 +194,7 @@ namespace Multiplayer.Common
                 throw new PacketReadException($"Packet fragment {packetType} too big {reader.Left}>{MaxFragmentPacketSize}");
 
             var fragId = reader.ReadByte();
-            var fragIndex = fragments.FindIndex(frag => frag.Item1 == fragId);
+            var fragIndex = fragments.FindIndex(frag => frag.Id == packetType && frag.FragId == fragId);
             FragmentedPacket fragPacket;
             if (fragIndex == -1)
             {
@@ -201,19 +202,21 @@ namespace Multiplayer.Common
                     throw new PacketReadException(
                         $"High number of fragmented packets at once! {fragments.Count}/{MaxFragmentedPackets}. This will likely cause issues. Dropping the just received fragmented packet (packet type: {packetType}, fragment id: {fragId}).");
 
-                var expectedParts = reader.ReadUShort();
+                var expectedParts = reader.ReadInt32();
                 var expectedSize = reader.ReadUInt32();
                 if (expectedParts < 2)
                     ServerLog.Error($"Received fragmented packet with only {expectedParts} expected parts (packet type: {packetType}, fragment id: {fragId}, expected size: {expectedSize}).");
+                if (expectedParts <= 0)
+                    throw new PacketReadException($"Invalid fragmented parts count {expectedParts} for packet {packetType}");
                 if (expectedSize > MaxFragmentPacketTotalSize)
                     throw new PacketReadException($"Full packet {packetType} too big {expectedSize}>{MaxFragmentPacketTotalSize}");
 
                 fragPacket = FragmentedPacket.Create(packetType, expectedParts, expectedSize);
                 fragIndex = fragments.Count;
-                fragments.Add((fragId, fragPacket));
+                fragments.Add((packetType, fragId, fragPacket));
             }
             else
-                (_, fragPacket) = fragments[fragIndex];
+                (_, _, fragPacket) = fragments[fragIndex];
 
             if (fragPacket.Id != packetType)
                 throw new PacketReadException(
@@ -230,10 +233,10 @@ namespace Multiplayer.Common
                 return;
             }
 
+            fragments.RemoveAt(fragIndex);
             if (fragPacket.ReceivedSize != fragPacket.ExpectedSize)
                 throw new PacketReadException($"Fragmented packet {packetType} (fragId {fragId}) recombined with different than expected size: {fragPacket.ReceivedSize} != {fragPacket.ExpectedSize}");
 
-            fragments.RemoveAt(fragIndex);
             ExecuteMessageHandler(handler, packetType, new ByteReader(fragPacket.Data.GetBuffer()));
         }
 

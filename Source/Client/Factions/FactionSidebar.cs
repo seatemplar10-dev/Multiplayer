@@ -485,7 +485,7 @@ namespace Multiplayer.Client
         private static void InitializeDataForGameConfigurationPages()
         {
             KeepGameStateForPages();
-            Current.Game.Scenario = chosenScenario.scenario;
+            Current.Game.Scenario = chosenScenario?.scenario ?? Current.Game.Scenario;
 
             Current.Game.InitData = new GameInitData
             {

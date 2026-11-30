@@ -244,9 +244,11 @@ public static class FactionCreator
 
         try
         {
+            int initMapSize = Find.GameInitData?.mapSize ?? 0;
+            IntVec3 mapSize = initMapSize > 0 ? new IntVec3(initMapSize, 1, initMapSize) : new IntVec3(250, 1, 250);
             Map map = GetOrGenerateMapUtility.GetOrGenerateMap(
                 tile,
-                new IntVec3(250, 1, 250),
+                mapSize,
                 null
             );
 
@@ -412,7 +414,7 @@ public static class FactionCreator
         else if (!list.Any(m => m.category == MemeCategory.Structure) && DefDatabase<MemeDef>.AllDefsListForReading.Where(m => m.category == MemeCategory.Structure && IdeoUtility.IsMemeAllowedFor(m, factionDef)).TryRandomElement(out var result))
             list.Add(result);
 
-        Ideo ideo = IdeoGenerator.GenerateIdeo(new IdeoGenerationParms(Find.FactionManager.OfPlayer.def, forceNoExpansionIdeo: false, null, null, list, chooseIdeoInfo.SelectedIdeo.classicPlus, forceNoWeaponPreference: true));
+        Ideo ideo = IdeoGenerator.GenerateIdeo(new IdeoGenerationParms(factionDef, forceNoExpansionIdeo: false, null, null, list, chooseIdeoInfo.SelectedIdeo.classicPlus, forceNoWeaponPreference: true));
         new Page_ChooseIdeoPreset { selectedStyles = chooseIdeoInfo.SelectedStyles }.ApplySelectedStylesToIdeo(ideo);
 
         return ideo;

@@ -55,6 +55,7 @@ public record struct SyncOpinion : IPacketBufferable
     /// XML. A normal 30-tick window held ~2,800 traces in run mp21; only the first window after hosting held millions.
     /// </summary>
     public const int MaxTraceHashes = 1 << 16;
+    public const int MaxRandomStates = 262144;
 
     /// <summary>
     /// Whether two trace hash lists agree. Only the first <see cref="MaxTraceHashes"/> entries of each count, so a
@@ -89,9 +90,9 @@ public record struct SyncOpinion : IPacketBufferable
     {
         buf.Bind(ref startTick);
 
-        buf.Bind(ref commandRandomStates, BinderOf.UInt());
-        buf.Bind(ref worldRandomStates, BinderOf.UInt());
-        buf.Bind(ref mapRandomStates, BinderOf.Identity<MapRandomState>());
+        buf.Bind(ref commandRandomStates, BinderOf.UInt(), maxLength: MaxRandomStates);
+        buf.Bind(ref worldRandomStates, BinderOf.UInt(), maxLength: MaxRandomStates);
+        buf.Bind(ref mapRandomStates, BinderOf.Identity<MapRandomState>(), maxLength: MaxRandomStates);
         // Max 2M trace hashes. For some big saves, the trace hashes can reach ~600k entries, so this includes
         // some leeway. Senders stay under MaxTraceHashes, which is far lower: the packet as a whole is limited too.
         buf.Bind(ref traceHashes, BinderOf.Int(), maxLength: 1<<21);
@@ -116,7 +117,7 @@ public record struct MapRandomState : IPacketBufferable
     public void Bind(PacketBuffer buf)
     {
         buf.Bind(ref mapId);
-        buf.Bind(ref randomStates, BinderOf.UInt());
+        buf.Bind(ref randomStates, BinderOf.UInt(), maxLength: SyncOpinion.MaxRandomStates);
 
         // Written as an empty list when no checkpoint fell into the window. Same bytes as ListHash.WriteList.
         if (buf.isWriting) listHashes ??= [];

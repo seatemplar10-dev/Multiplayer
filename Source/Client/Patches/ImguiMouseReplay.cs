@@ -240,21 +240,31 @@ namespace Multiplayer.Client.Patches
                 // events; without this a second click in the frame would designate the first click's cells again
                 if (dragger != null) dragger.lastUpdateFrame = -1;
                 var type = e.down ? EventType.MouseDown : EventType.MouseUp;
-                runPass.Invoke(self, new object[] { EventType.Layout, 0, phys, e.mods, false, delta });
-                Event.current = new Event
+                try
                 {
-                    type = type,
-                    rawType = type,
-                    button = e.button,
-                    clickCount = e.clickCount,
-                    delta = delta,
-                    modifiers = e.mods,
-                    shift = (e.mods & EventModifiers.Shift) != 0,
-                    alt = (e.mods & EventModifiers.Alt) != 0
-                };
-                dispatch.Invoke(self, new object[] { phys, false });
-                if (!e.down && e.button == 0)
-                    GUIUtility.hotControl = 0;
+                    runPass.Invoke(self, new object[] { EventType.Layout, 0, phys, e.mods, false, delta });
+                    Event.current = new Event
+                    {
+                        type = type,
+                        rawType = type,
+                        button = e.button,
+                        clickCount = e.clickCount,
+                        delta = delta,
+                        modifiers = e.mods,
+                        shift = (e.mods & EventModifiers.Shift) != 0,
+                        alt = (e.mods & EventModifiers.Alt) != 0
+                    };
+                    dispatch.Invoke(self, new object[] { phys, false });
+                }
+                catch (TargetInvocationException tie)
+                {
+                    LogUiDispatchException(tie);
+                }
+                finally
+                {
+                    if (!e.down && e.button == 0)
+                        GUIUtility.hotControl = 0;
+                }
             }
             overrideMouse = null;
 
@@ -268,17 +278,39 @@ namespace Multiplayer.Client.Patches
             {
                 for (int j = 0; j < 3; j++)
                     if (Input.GetMouseButton(j) && !Input.GetMouseButtonDown(j))
-                        runInputPass.Invoke(self, new object[] { EventType.MouseDrag, j, vector, mods });
+                        TryUiDispatch(() => runInputPass.Invoke(self, new object[] { EventType.MouseDrag, j, vector, mods }));
             }
 
-            dispatchKeyboard.Invoke(self, new object[] { vector, mods });
+            TryUiDispatch(() => dispatchKeyboard.Invoke(self, new object[] { vector, mods }));
 
             var scroll = Input.mouseScrollDelta;
             if (scroll.x != 0f || scroll.y != 0f)
             {
-                runPass.Invoke(self, new object[] { EventType.Layout, 0, vector, mods, false, delta });
-                runScrollPass.Invoke(self, new object[] { vector, scroll, mods });
+                TryUiDispatch(() =>
+                {
+                    runPass.Invoke(self, new object[] { EventType.Layout, 0, vector, mods, false, delta });
+                    runScrollPass.Invoke(self, new object[] { vector, scroll, mods });
+                });
             }
+        }
+
+        static void TryUiDispatch(Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (TargetInvocationException tie)
+            {
+                LogUiDispatchException(tie);
+            }
+        }
+
+        static void LogUiDispatchException(TargetInvocationException tie)
+        {
+            var inner = tie.InnerException ?? tie;
+            Console.Error.WriteLine($"[ImguiDispatch] UI pass threw (Multiplayer row 197 replay): {inner}");
+            Log.Error($"Multiplayer: UI exception during mouse event replay (row 197): {inner}");
         }
     }
 

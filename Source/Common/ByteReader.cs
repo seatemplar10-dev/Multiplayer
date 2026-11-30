@@ -5,7 +5,7 @@ namespace Multiplayer.Common
 {
     public class ByteReader
     {
-        const int DefaultMaxStringLen = 32767;
+        public const int DefaultMaxStringLen = 262144;
 
         private readonly byte[] array;
         public object? context;

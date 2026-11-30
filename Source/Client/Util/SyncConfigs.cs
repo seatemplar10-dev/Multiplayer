@@ -67,7 +67,7 @@ public static class SyncConfigs
     {
         var list = new List<ModConfig>();
 
-        foreach (var modId in modIds.Except(ignoredConfigsModIds))
+        foreach (var modId in modIds.Except(ignoredConfigsModIds, StringComparer.OrdinalIgnoreCase))
         {
             var mod = LoadedModManager.RunningMods
                 .FirstOrDefault(m => m.PackageIdPlayerFacing.EqualsIgnoreCase(modId));
@@ -141,7 +141,7 @@ static class OverrideConfigsPatch
         }
 
         if (mod == null) return;
-        if (SyncConfigs.ignoredConfigsModIds.Contains(mod.ModMetaData.PackageIdNonUnique)) return;
+        if (SyncConfigs.ignoredConfigsModIds.Contains(mod.ModMetaData.PackageIdNonUnique, StringComparer.OrdinalIgnoreCase)) return;
 
         __result = SyncConfigs.GetConfigPath(mod.PackageIdPlayerFacing.ToLowerInvariant(), modHandleName);
     }

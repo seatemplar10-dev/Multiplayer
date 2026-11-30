@@ -95,4 +95,44 @@ public class SettingsStoreHashTest
         SettingsStoreHash.Kind("Config/Mod_1_A.xml").Should().Be("Mod_*.xml");
         SettingsStoreHash.Kind("HugsLib/ModSettings.xml").Should().Be("HugsLib");
     }
+
+    [Test]
+    public void ComputeDigest_Is32Bytes_OrderIndependent_AndSensitiveToChanges()
+    {
+        var lines = SettingsStoreHash.ComputeLines(MakeRoot(Base), []);
+        var digest = SettingsStoreHash.ComputeDigest(lines);
+        var reversedDigest = SettingsStoreHash.ComputeDigest(lines.Reverse().ToArray());
+
+        digest.Should().HaveCount(32);
+        SettingsStoreHash.DigestsEqual(digest, reversedDigest).Should().BeTrue();
+
+        var modified = lines.ToArray();
+        modified[0] += "x";
+        SettingsStoreHash.DigestsEqual(digest, SettingsStoreHash.ComputeDigest(modified)).Should().BeFalse();
+        SettingsStoreHash.DigestsEqual(digest, []).Should().BeFalse();
+    }
+
+    [Test]
+    public void PackGzip_AndChunks_RoundTripOver41836BytePayload()
+    {
+        var lines = Enumerable.Range(0, 500)
+            .Select(i =>
+            {
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(BitConverter.GetBytes(i))).ToLowerInvariant();
+                return $"Config/Mod_{100000 + i}_Settings_{i}.xml\t{hash}";
+            })
+            .ToArray();
+        var rawLen = SettingsStoreHash.Pack(lines).Length;
+        rawLen.Should().BeGreaterThan(41836);
+
+        var gz = SettingsStoreHash.PackGzip(lines);
+        gz.Length.Should().BeLessThan(rawLen);
+
+        var chunks = SettingsStoreHash.SplitChunks(gz, chunkSize: 4096);
+        chunks.Count.Should().BeGreaterThan(1);
+        chunks.Should().OnlyContain(c => c.Length <= 4096);
+
+        var restored = SettingsStoreHash.UnpackGzip(SettingsStoreHash.CombineChunks(chunks));
+        restored.Should().Equal(lines);
+    }
 }

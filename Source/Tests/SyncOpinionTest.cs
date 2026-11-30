@@ -108,4 +108,42 @@ public class SyncOpinionTest
         // Just under the cap against a full list is a length difference inside the prefix
         Assert.That(SyncOpinion.TraceHashesMatch(Hashes(cap - 1), Hashes(cap)), Is.False);
     }
+
+    [Test]
+    public void BusyLateGameRandomStates_Over32767_RoundTrips()
+    {
+        var opinion = new SyncOpinion
+        {
+            startTick = 90000,
+            commandRandomStates = Enumerable.Range(0, 50_000).Select(i => (uint)(i + 1)).ToList(),
+            worldRandomStates = Enumerable.Range(0, 50_000).Select(i => (uint)(i + 100)).ToList(),
+            mapRandomStates =
+            [
+                new MapRandomState
+                {
+                    mapId = 0,
+                    randomStates = Enumerable.Range(0, 50_000).Select(i => (uint)(i * 17)).ToList(),
+                    listHashes = []
+                }
+            ],
+            traceHashes = [1, 2, 3],
+            simulating = false,
+            roundMode = RoundModeEnum.ToNearest
+        };
+
+        var packet = new ClientSyncInfoPacket { SyncOpinion = opinion };
+        var back = packet.SyncOpinion;
+
+        Assert.That(back.commandRandomStates, Has.Count.EqualTo(50_000));
+        Assert.That(back.worldRandomStates, Has.Count.EqualTo(50_000));
+        Assert.That(back.mapRandomStates[0].randomStates, Has.Count.EqualTo(50_000));
+    }
+
+    [Test]
+    public void RandomStates_OverMaxRandomStates_ThrowsWriterException()
+    {
+        var opinion = OpinionWith([]);
+        opinion.worldRandomStates = Enumerable.Range(0, SyncOpinion.MaxRandomStates + 1).Select(i => (uint)i).ToList();
+        Assert.Throws<WriterException>(() => _ = new ClientSyncInfoPacket { SyncOpinion = opinion });
+    }
 }

@@ -72,6 +72,40 @@ namespace Multiplayer.Common
         public bool FullyStarted => running && worldData.savedGame != null;
 
         public const float StandardTimePerTick = 1000.0f / 60.0f;
+        public const int MaxExtrapolatedTicksBehind = 300;
+        public const long PauseLogIntervalMs = 5000;
+
+        internal bool ShouldPauseForPlayers(List<ServerPlayer> playersBehind, out List<ServerPlayer>? joinersHold)
+        {
+            playersBehind.Clear();
+            playersBehind.AddRange(PlayingIngamePlayers.Where(p => p.ExtrapolatedTicksBehind > MaxExtrapolatedTicksBehind));
+            joinersHold = rejoinHoldOff ? null : SimulatingJoiners.ToList();
+            return playersBehind.Count > 0 || (joinersHold != null && joinersHold.Count > 0);
+        }
+
+        internal struct PauseLogThrottle
+        {
+            private string? lastMessage;
+            private long lastLoggedMs;
+
+            public string? NextLog(string? currentMessage, long elapsedMs)
+            {
+                if (currentMessage == null)
+                {
+                    lastMessage = null;
+                    return null;
+                }
+
+                if (currentMessage != lastMessage || elapsedMs - lastLoggedMs >= PauseLogIntervalMs)
+                {
+                    lastMessage = currentMessage;
+                    lastLoggedMs = elapsedMs;
+                    return currentMessage;
+                }
+
+                return null;
+            }
+        }
 
         public float serverTimePerTick = StandardTimePerTick;
         public int sentCmdsSnapshot;
@@ -102,6 +136,8 @@ namespace Multiplayer.Common
 
             Stopwatch time = Stopwatch.StartNew();
             Stopwatch tickTime = Stopwatch.StartNew();
+            Stopwatch pauseLogWatch = Stopwatch.StartNew();
+            PauseLogThrottle pauseLogThrottle = new();
             double realTime = 0;
 
             List<ServerPlayer> playersBehind = [];
@@ -123,23 +159,25 @@ namespace Multiplayer.Common
                     int ticked = 0;
                     while (realTime > 0 && ticked < 2)
                     {
-                        playersBehind.Clear();
-                        playersBehind.AddRange(PlayingIngamePlayers.Where(p => p.ExtrapolatedTicksBehind > 90));
-                        var joinersHold = rejoinHoldOff ? null : SimulatingJoiners.ToList();
+                        var pausedByPlayers = ShouldPauseForPlayers(playersBehind, out var joinersHold);
                         var holdJoiners = joinersHold != null && joinersHold.Count > 0;
                         if (!freezeManager.Frozen &&
                             PlayingPlayers.Any(p => p.ExtrapolatedTicksBehind < 40) &&
-                            !playersBehind.Any() && !holdJoiners)
+                            !pausedByPlayers)
                         {
                             gameTimer++;
                             sentCmdsSnapshot = commands.SentCmds;
+                            pauseLogThrottle.NextLog(null, pauseLogWatch.ElapsedMilliseconds);
                         }
-                        else if (holdJoiners)
-                            ServerLog.Log($"Simulation paused because some players are still loading or catching up: {joinersHold.Join(p => p.Username)}");
-                        else if (playersBehind.Any())
+                        else
                         {
-                            var text = playersBehind.Join(p => $"{p.Username}");
-                            ServerLog.Log($"Simulation paused because some players are too far behind: {text}");
+                            string? pauseMsg = holdJoiners
+                                ? $"Simulation paused because some players are still loading or catching up: {joinersHold!.Join(p => p.Username)}"
+                                : playersBehind.Any()
+                                    ? $"Simulation paused because some players are too far behind: {playersBehind.Join(p => $"{p.Username}")}"
+                                    : null;
+                            if (pauseLogThrottle.NextLog(pauseMsg, pauseLogWatch.ElapsedMilliseconds) is { } logMsg)
+                                ServerLog.Log(logMsg);
                         }
 
                         // Run up to three times slower depending on max ticksBehind

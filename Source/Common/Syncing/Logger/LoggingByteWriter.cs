@@ -55,11 +55,19 @@ namespace Multiplayer.Client
 			Log.Exit();
 		}
 
-		public override ByteWriter WriteString(string? s)
+		public override ByteWriter WriteString(string? s) => WriteString(s, ByteReader.DefaultMaxStringLen);
+
+		public override ByteWriter WriteString(string? s, int maxLen)
 		{
 			Log.Enter("string: " + s);
-			base.WriteString(s);
-			Log.Exit();
+			try
+			{
+				base.WriteString(s, maxLen);
+			}
+			finally
+			{
+				Log.Exit();
+			}
 			return this;
 		}
 
