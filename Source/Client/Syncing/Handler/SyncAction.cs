@@ -123,10 +123,11 @@ namespace Multiplayer.Client
         {
             foreach (var type in typeof(A).AllSubtypesAndSelf())
             {
-                if (type.IsAbstract) continue;
+                if (type.IsAbstract || type.ContainsGenericParameters) continue;
 
                 foreach (var method in type.GetDeclaredMethods().Where(m => m.Name == methodName))
                 {
+                    if (method.ContainsGenericParameters) continue;
                     HarmonyMethod prefix = new HarmonyMethod(typeof(SyncActions), nameof(SyncActions.SyncAction_Prefix));
                     prefix.priority = MpPriority.MpFirst;
 

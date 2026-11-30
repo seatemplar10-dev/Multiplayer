@@ -271,7 +271,7 @@ namespace Multiplayer.Client
                 {
                     harmony.PatchMeasure(original, prefix, postfix, transpiler, finalizer);
                 } catch (Exception e) {
-                    LogError($"FAIL: {original.DeclaringType.FullName}:{original.Name} with {e}");
+                    LogError($"FAIL: {original?.DeclaringType?.FullName}:{original?.Name} with {e}");
                 }
             }
 
@@ -310,6 +310,8 @@ namespace Multiplayer.Client
                     // Designator_Plan_CopySelection creates the placement gizmo, this shouldn't be synced
                     .Except([typeof(Designator_MechControlGroup), typeof(Designator_Plan_CopySelection)]))
                 {
+                    if (t.ContainsGenericParameters) continue;
+
                     foreach ((string m, Type[] args) in designatorMethods)
                     {
                         MethodInfo method = t.GetMethod(m, BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly, null, args, null);
@@ -377,6 +379,8 @@ namespace Multiplayer.Client
 
                 foreach (Type t in typeof(Thing).AllSubtypesAndSelf())
                 {
+                    if (t.ContainsGenericParameters) continue;
+
                     // SpawnSetup is patched separately because it sets the map
                     var spawnSetupMethod = t.GetMethod("SpawnSetup", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly, null, new[] { typeof(Map), typeof(bool) }, null);
                     if (spawnSetupMethod != null)
@@ -405,6 +409,8 @@ namespace Multiplayer.Client
 
                 foreach (Type t in typeof(WorldObject).AllSubtypesAndSelf())
                 {
+                    if (t.ContainsGenericParameters) continue;
+
                     foreach ((string m, Type[] args) in thingMethods)
                     {
                         MethodInfo method = t.GetMethod(m, BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly | BindingFlags.NonPublic, null, args, null);
@@ -437,6 +443,8 @@ namespace Multiplayer.Client
 
                 foreach (var t in typeof(InspectTabBase).AllSubtypesAndSelf())
                 {
+                    if (t.ContainsGenericParameters) continue;
+
                     var method = t.GetMethod("FillTab", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
                     if (method != null && !method.IsAbstract)
                         TryPatch(method, setMapTimePrefix, finalizer: setMapTimeFinalizer);

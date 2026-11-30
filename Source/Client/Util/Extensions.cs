@@ -11,6 +11,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using HarmonyLib;
 using Ionic.Crc;
+using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld;
@@ -258,7 +259,7 @@ namespace Multiplayer.Client
             var watch = Multiplayer.harmonyWatch;
             var prev = watch.ElapsedMillisDouble();
             watch.Start();
-            var result = harmony.Patch(original, prefix, postfix, transpiler, finalizer);
+            var result = PatchGuard.PatchOrSkipOpenGeneric(harmony, original, prefix, postfix, transpiler, finalizer, msg => Log.Message(msg));
             watch.Stop();
             var took = watch.ElapsedMillisDouble() - prev;
             // if (took > 5)

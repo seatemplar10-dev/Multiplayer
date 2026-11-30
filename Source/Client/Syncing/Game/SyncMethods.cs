@@ -82,7 +82,9 @@ namespace Multiplayer.Client
             SyncMethod.Register(typeof(Building_Bed), nameof(Building_Bed.Medical));
 
             {
-                var types = typeof(CompAssignableToPawn).AllSubtypesAndSelf().ToArray();
+                var types = typeof(CompAssignableToPawn).AllSubtypesAndSelf()
+                    .Where(t => !t.ContainsGenericParameters)
+                    .ToArray();
                 var assignMethods = types
                     .Select(t => t.GetMethod(nameof(CompAssignableToPawn.TryAssignPawn), AccessTools.allDeclared, null, [typeof(Pawn)], null))
                     .AllNotNull();
@@ -156,7 +158,7 @@ namespace Multiplayer.Client
 
             {
                 var methods = typeof(ITargetingSource).AllImplementing()
-                    .Where(t => t.Assembly == typeof(Game).Assembly)
+                    .Where(t => !t.ContainsGenericParameters && t.Assembly == typeof(Game).Assembly)
                     .Except(typeof(CompInteractableRocketswarmLauncher)) // Skip it, as all it does is open another targeter
                     .Except(typeof(CompNociosphere)) // Skip it, as all it does is open another targeter
                     .Select(t => t.GetMethod(nameof(ITargetingSource.OrderForceTarget), AccessTools.allDeclared))
@@ -522,7 +524,7 @@ namespace Multiplayer.Client
                 // Only get methods for types which we can sync. The syncing of renaming is of low enough importance
                 // that we don't need to worry about having errors if there's any that can't be synced
                 var methods = typeof(IRenameable).AllImplementing()
-                    .Where(t => Multiplayer.serialization.CanHandle(t))
+                    .Where(t => !t.ContainsGenericParameters && Multiplayer.serialization.CanHandle(t))
                     .Select(t => AccessTools.DeclaredPropertySetter(t, nameof(IRenameable.RenamableLabel)))
                     .AllNotNull();
 

@@ -29,6 +29,7 @@
       <Compile Include="../Client/Util/LocalIdRule.cs" Link="LocalIdRule.cs" />
       <Compile Include="../Client/AsyncTime/PinRule.cs" Link="PinRule.cs" />
       <Compile Include="../Client/Util/InvokerRule.cs" Link="InvokerRule.cs" />
+      <Compile Include="../Client/Util/PatchGuard.cs" Link="PatchGuard.cs" />
     </ItemGroup>
 
     <ItemGroup>
