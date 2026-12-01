@@ -33,8 +33,14 @@ public static class TimestampFixer
 
     public static void FixPawn(Pawn p, Map oldMap, Map newMap)
     {
+        if (p == null || p.Destroyed || p.Discarded)
+            return;
+
         var oldTime = oldMap?.AsyncTime().mapTicks ?? Multiplayer.AsyncWorldTime.worldTicks;
         var newTime = newMap?.AsyncTime().mapTicks ?? Multiplayer.AsyncWorldTime.worldTicks;
+        if (oldTime == newTime)
+            return;
+
         currentOffset = newTime - oldTime;
 
         MpLog.Debug($"Fixing pawn timestamps for {p} moving from {oldMap?.ToString() ?? "World"}:{oldTime} to {newMap?.ToString() ?? "World"}:{newTime}");
