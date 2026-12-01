@@ -2,6 +2,8 @@
 using System.Diagnostics;
 using System.Linq;
 using Ionic.Zlib;
+using Multiplayer.Client.Desyncs;
+using Multiplayer.Client.Patches;
 using Multiplayer.Client.Saving;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
@@ -130,7 +132,11 @@ public class ClientLoadingState(ConnectionBase connection) : ClientBaseState(con
 
         TickPatch.SetSimulation(
             toTickUntil: true,
-            onFinish: () => Multiplayer.Client.Send(Packets.Client_WorldReady),
+            onFinish: () =>
+            {
+                Multiplayer.Client.Send(Packets.Client_WorldReady);
+                VTRSync.ReportCurrentView();
+            },
             cancelButtonKey: "Quit",
             onCancel: GenScene.GoToMainMenu // Calls StopMultiplayer through a patch
         );
@@ -145,6 +151,8 @@ public class ClientLoadingState(ConnectionBase connection) : ClientBaseState(con
         });
         var loadingMs = watch.ElapsedMilliseconds;
         Log.Message($"Loaded game in {loadingMs}ms");
+        if (DeferredStackTracing.FastBoostActive)
+            DeferredStackTracing.TriggerFastBoost("rejoin world data");
         connection.ChangeState(ConnectionStateEnum.ClientPlaying);
         SettingsCheck.OnJoined();   // FIXES row 512
     }

@@ -206,10 +206,12 @@ namespace Multiplayer.Client.Desyncs
         // null when the opinion is not kept here
         public static string TracingState(int? traceHashes) =>
             $"tracing mode {Multiplayer.settings?.desyncTracingMode.ToString() ?? "?"}" +
+            $"{(DeferredStackTracing.FastBoostActive ? $" (boosted->Fast, {DeferredStackTracing.BoostFastTicksRemaining}t left)" : "")}" +
             $"{(DeferredStackTracing.HashManagedFrames ? " +frame hash" : "")}, " +
             $"stack tracing supported {DeferredStackTracing.SupportsDeferredStackTracing}, " +
             $"session desync traces {Multiplayer.GameComp?.logDesyncTraces.ToString() ?? "?"}, " +
-            $"trace hashes in the opinion {traceHashes?.ToString() ?? "unknown (opinion not kept)"}";
+            $"trace hashes in the opinion {traceHashes?.ToString() ?? "unknown (opinion not kept)"}, " +
+            $"rand ring entries {DeferredStackTracing.RandRingTotal}";
 
         // P2, the side that found the desync: a warning when either side has no trace hashes, logged and returned for the zip
         // Runs in a field initializer of SaveableDesyncInfo: never throws (that would lose the whole desync report)

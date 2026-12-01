@@ -37,18 +37,43 @@ public static class SettingsCheck
 
     static ICollection<string> IgnoredFolders()
     {
-        var folders = new List<string>();
+        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var mod in LoadedModManager.RunningMods)
         {
             var id = mod.ModMetaData?.PackageIdNonUnique;
-            if (id != null && SyncConfigs.ignoredConfigsModIds.Contains(id.ToLowerInvariant()))
+            if (id != null && SyncConfigs.ignoredConfigsModIds.Contains(id, StringComparer.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(mod.FolderName))
+            {
                 folders.Add(mod.FolderName);
+                var sanitized = GenText.SanitizeFilename(mod.FolderName);
+                if (!string.IsNullOrEmpty(sanitized))
+                    folders.Add(sanitized);
+            }
+        }
+        return folders;
+    }
+
+    static ICollection<string> ActiveFolders()
+    {
+        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in LoadedModManager.RunningMods)
+        {
+            var id = mod.ModMetaData?.PackageIdNonUnique;
+            if (id != null && SyncConfigs.ignoredConfigsModIds.Contains(id, StringComparer.OrdinalIgnoreCase))
+                continue;
+            if (!string.IsNullOrEmpty(mod.FolderName))
+            {
+                folders.Add(mod.FolderName);
+                var sanitized = GenText.SanitizeFilename(mod.FolderName);
+                if (!string.IsNullOrEmpty(sanitized))
+                    folders.Add(sanitized);
+            }
         }
         return folders;
     }
 
     public static string[] LocalLines() =>
-        SettingsStoreHash.ComputeLines(GenFilePaths.SaveDataFolderPath, IgnoredFolders());
+        SettingsStoreHash.ComputeLines(GenFilePaths.SaveDataFolderPath, IgnoredFolders(), ActiveFolders());
 
     // Once per process, at startup.
     public static void LogStart()

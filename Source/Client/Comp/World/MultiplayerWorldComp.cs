@@ -22,7 +22,7 @@ public class MultiplayerWorldComp : IHasSessionData
 
     public Faction spectatorFaction;
 
-    private int currentFactionId;
+    internal int currentFactionId;
 
     // FIXES row 280: one World StoryState per player faction. The World is one incident target for every faction's
     // storyteller, so its StoryState (lastFireTicks, colonistCountTicks, recent quests) was shared: once the first faction

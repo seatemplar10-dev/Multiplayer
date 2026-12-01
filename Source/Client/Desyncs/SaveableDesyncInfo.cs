@@ -34,6 +34,7 @@ public class SaveableDesyncInfo(
     // FIXES row 315: built with the report in SyncCoordinator.HandleDesync, on the main thread, after the PC stopped ticking
     private readonly string traceWarning = DesyncEvidence.WarnIfNoTraces(local, remote);
     private readonly List<(int mapId, string text)> thingLists = DesyncEvidence.ThingListsForSplit(local, remote);
+    private readonly string randRingDump = DeferredStackTracing.FormatRandRing();
 
     public bool ReadyToSave => metadata.IsCompleted && replay.IsCompleted;
 
@@ -72,6 +73,7 @@ public class SaveableDesyncInfo(
             zip.AddEntry("desync_info", details ?? GetDesyncDetails());
 
             zip.AddEntry("local_traces.txt", GetLocalTraces());
+            zip.AddEntry("local_rand_ring.txt", randRingDump);
             zip.AddEntry("host_traces.txt", hostInfo?.Traces ?? "No host traces");
 
             foreach (var (mapId, text) in thingLists)
@@ -150,7 +152,7 @@ public class SaveableDesyncInfo(
             .AppendLine($"Multiplayer Debug Build - Client|||{MpVersion.IsDebug}")
             .AppendLine($"Multiplayer Debug Mode - Host|||{Multiplayer.game?.gameComp?.debugMode.ToStringSafe() ?? "no game"}")
             .AppendLine($"Rimworld Developer Mode - Client|||{Prefs.DevMode}")
-            .AppendLine($"Desync Tracing Mode - Client|||{Multiplayer.settings.desyncTracingMode}{(DeferredStackTracing.HashManagedFrames ? " +frame hash" : "")}")
+            .AppendLine($"Desync Tracing Mode - Client|||{Multiplayer.settings.desyncTracingMode}{(DeferredStackTracing.FastBoostActive ? $" (boosted->Fast, {DeferredStackTracing.BoostFastTicksRemaining}t left)" : "")}{(DeferredStackTracing.HashManagedFrames ? " +frame hash" : "")}")
             .AppendLine($"Fast Trace Cache - Client|||{(FastManagedTrace.Supported ? FastManagedTrace.Stats : "unwinder not supported here")}")
             .AppendLine($"Trace Hashes - Local / Remote|||{local.desyncStackTraceHashes.Count} / {remote.desyncStackTraceHashes.Count}")
             .AppendLine($"Trace Warning|||{traceWarning ?? "none"}")

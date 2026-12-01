@@ -30,6 +30,7 @@ public static class TimestampFixer
     }
 
     public static int? currentOffset;
+    private static HashSet<Ability> adjustedAbilities;
 
     public static void FixPawn(Pawn p, Map oldMap, Map newMap)
     {
@@ -41,7 +42,9 @@ public static class TimestampFixer
         if (oldTime == newTime)
             return;
 
-        currentOffset = newTime - oldTime;
+        var offset = newTime - oldTime;
+        currentOffset = offset;
+        adjustedAbilities = new HashSet<Ability>();
 
         MpLog.Debug($"Fixing pawn timestamps for {p} moving from {oldMap?.ToString() ?? "World"}:{oldTime} to {newMap?.ToString() ?? "World"}:{newTime}");
 
@@ -49,10 +52,26 @@ public static class TimestampFixer
         {
             // Auxiliary save which is used to visit the pawn's data
             Scribe.saver.DebugOutputFor(p);
+
+            // Ideology role abilities live on Precept_Role (in Ideo) rather than Pawn_AbilityTracker, so adjust them too.
+            if (ModsConfig.IdeologyActive)
+            {
+                var roleAbilities = p.Ideo?.GetRole(p)?.AbilitiesFor(p);
+                if (roleAbilities != null)
+                {
+                    for (int i = 0; i < roleAbilities.Count; i++)
+                    {
+                        var ab = roleAbilities[i];
+                        if (ab != null && ab.inCooldown && adjustedAbilities.Add(ab))
+                            ab.cooldownEndTick += offset;
+                    }
+                }
+            }
         }
         finally
         {
             currentOffset = null;
+            adjustedAbilities = null;
         }
     }
 
@@ -61,6 +80,9 @@ public static class TimestampFixer
         if (timestampFields.TryGetValue(exposable.GetType(), out var fieldGetters))
             foreach (var del in fieldGetters)
                 del(exposable) += currentOffset!.Value;
+
+        if (exposable is Ability ability && ability.inCooldown && (adjustedAbilities == null || adjustedAbilities.Add(ability)))
+            ability.cooldownEndTick += currentOffset!.Value;
     }
 }
 

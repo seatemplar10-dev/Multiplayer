@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using Multiplayer.Common;
 
 namespace Multiplayer.Client.Util;
 
@@ -30,8 +31,20 @@ public static class SettingsStoreHash
         return false;
     }
 
+    public static bool IsActive(string fileName, ICollection<string> activeFolders)
+    {
+        if (activeFolders == null || !fileName.StartsWith("Mod_", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var f in activeFolders)
+            if (!string.IsNullOrEmpty(f) && fileName.StartsWith("Mod_" + f + "_", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
     // Relative store paths that exist under root, sorted ordinal.
-    public static List<string> ListStoreFiles(string root, ICollection<string> ignoredFolders)
+    public static List<string> ListStoreFiles(string root, ICollection<string> ignoredFolders) =>
+        ListStoreFiles(root, ignoredFolders, null!);
+
+    public static List<string> ListStoreFiles(string root, ICollection<string> ignoredFolders, ICollection<string> activeFolders)
     {
         var list = new List<string>();
         var config = Path.Combine(root, "Config");
@@ -40,7 +53,9 @@ public static class SettingsStoreHash
             foreach (var path in Directory.GetFiles(config, "*.xml", SearchOption.TopDirectoryOnly))
             {
                 var name = Path.GetFileName(path);
-                if (name.StartsWith("Mod_", StringComparison.OrdinalIgnoreCase) && !IsIgnored(name, ignoredFolders))
+                if (name.StartsWith("Mod_", StringComparison.OrdinalIgnoreCase)
+                    && !IsIgnored(name, ignoredFolders)
+                    && IsActive(name, activeFolders))
                     list.Add("Config/" + name);
                 else if (name.StartsWith("ModSettingsFramework", StringComparison.OrdinalIgnoreCase))
                     list.Add("Config/" + name);
@@ -56,10 +71,13 @@ public static class SettingsStoreHash
         return list.Distinct(StringComparer.Ordinal).OrderBy(s => s, StringComparer.Ordinal).ToList();
     }
 
-    public static string[] ComputeLines(string root, ICollection<string> ignoredFolders)
+    public static string[] ComputeLines(string root, ICollection<string> ignoredFolders) =>
+        ComputeLines(root, ignoredFolders, null!);
+
+    public static string[] ComputeLines(string root, ICollection<string> ignoredFolders, ICollection<string> activeFolders)
     {
         var lines = new List<string>();
-        foreach (var rel in ListStoreFiles(root, ignoredFolders))
+        foreach (var rel in ListStoreFiles(root, ignoredFolders, activeFolders))
             lines.Add(rel + "\t" + HashFile(Path.Combine(root, rel)));
         return lines.ToArray();
     }
@@ -68,9 +86,28 @@ public static class SettingsStoreHash
     {
         try
         {
+            byte[] rawBytes;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var ms = new MemoryStream())
+            {
+                stream.CopyTo(ms);
+                rawBytes = ms.ToArray();
+            }
+
+            byte[] toHash = rawBytes;
+            if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            {
+                string rawText;
+                using (var reader = new StreamReader(new MemoryStream(rawBytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+                    rawText = reader.ReadToEnd();
+
+                var canonical = ConfigDiffEngine.TryCanonicalize(string.Empty, Path.GetFileName(path), rawText);
+                if (canonical != null)
+                    toHash = Encoding.UTF8.GetBytes(canonical);
+            }
+
             using var sha = SHA256.Create();
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            return Convert.ToHexString(sha.ComputeHash(stream)).ToLowerInvariant();
+            return Convert.ToHexString(sha.ComputeHash(toHash)).ToLowerInvariant();
         }
         catch (Exception)
         {

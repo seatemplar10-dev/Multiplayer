@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using HarmonyLib;
 using Multiplayer.Client.Patches;
 using Multiplayer.Common;
@@ -29,6 +30,102 @@ namespace Multiplayer.Client.Desyncs
 
         public static int acc;
 
+        public const int RejoinBoostTicks = 7200;
+        private static int boostFastTicksRemaining;
+        public static bool FastBoostActive => boostFastTicksRemaining > 0;
+        public static int BoostFastTicksRemaining => boostFastTicksRemaining;
+
+        public static void TriggerFastBoost(string reason)
+        {
+            if (Multiplayer.settings?.desyncTracingMode != DesyncTracingMode.Lean) return;
+            bool wasActive = boostFastTicksRemaining > 0;
+            boostFastTicksRemaining = RejoinBoostTicks;
+            if (!wasActive)
+                Log.Message($"Multiplayer: auto-boosting Lean -> Fast desync tracing for {RejoinBoostTicks} ticks ({reason})");
+        }
+
+        public static void TickBoost()
+        {
+            if (boostFastTicksRemaining > 0 && --boostFastTicksRemaining == 0)
+                Log.Message("Multiplayer: Lean -> Fast desync tracing boost expired, returning to Lean");
+        }
+
+        public const int RandRingSize = 512;
+
+        public struct RandRingEntry
+        {
+            public int tick;
+            public int ticksGame;
+            public ulong rngState;
+            public int thingId;
+            public ThingDef thingDef;
+            public int mapId;
+            public CommandType? cmdType;
+            public MethodBase[] frames;
+        }
+
+        private static readonly RandRingEntry[] randRing = new RandRingEntry[RandRingSize];
+        private static long randRingSeq;
+        public static long RandRingTotal => randRingSeq;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int RecordRandRing()
+        {
+            int slot = (int)(randRingSeq++ & (RandRingSize - 1));
+            var thing = ThingContext.Current;
+            var map = Multiplayer.MapContext;
+            ref var entry = ref randRing[slot];
+            entry.tick = TickPatch.Timer;
+            entry.ticksGame = Find.TickManager?.ticksGameInt ?? 0;
+            entry.rngState = Rand.StateCompressed;
+            entry.thingDef = thing?.def;
+            entry.thingId = thing?.thingIDNumber ?? 0;
+            entry.mapId = map?.uniqueID ?? -1;
+            entry.cmdType = TickPatch.currentExecutingCmdType;
+            entry.frames = null;
+            return slot;
+        }
+
+        public static void ResetRandRing()
+        {
+            Array.Clear(randRing, 0, randRing.Length);
+            randRingSeq = 0;
+        }
+
+        public static string FormatRandRing()
+        {
+            long total = randRingSeq;
+            int count = (int)Math.Min(total, RandRingSize);
+            long start = total - count;
+            var sb = new StringBuilder(count * 96 + 128);
+            sb.AppendLine($"RandCallerRing: {count} entries shown (total recorded: {total}, boostRemaining: {boostFastTicksRemaining})");
+            for (int i = 0; i < count; i++)
+            {
+                long seq = start + i;
+                ref readonly var e = ref randRing[(int)(seq & (RandRingSize - 1))];
+                sb.Append('#').Append(seq)
+                  .Append(" Tick:").Append(e.tick)
+                  .Append(" TicksGame:").Append(e.ticksGame)
+                  .Append(" Map:").Append(e.mapId)
+                  .Append(" Cmd:").Append(e.cmdType?.ToString() ?? "-")
+                  .Append(" Thing:").Append(e.thingDef?.defName ?? "-").Append(e.thingId)
+                  .Append(" Rng:").Append(e.rngState);
+                if (e.frames != null && e.frames.Length > 0)
+                {
+                    sb.Append(" Frames:[");
+                    int maxFrames = Math.Min(4, e.frames.Length);
+                    for (int f = 0; f < maxFrames; f++)
+                    {
+                        if (f > 0) sb.Append(" <- ");
+                        sb.Append(e.frames[f]?.FullDescription() ?? "Null");
+                    }
+                    sb.Append(']');
+                }
+                sb.AppendLine();
+            }
+            return sb.ToString();
+        }
+
         internal static bool SupportsDeferredStackTracing =>
             RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.X86;
 
@@ -44,24 +141,28 @@ namespace Multiplayer.Client.Desyncs
                 // - Fast (default, FastTrace): the OS unwinder's return addresses (~0.3 us at 40 frames) and a cache of the
                 //   frames System.Diagnostics.StackTrace gave the first time that exact stack was seen. Same frames as Slow.
                 // - Slow (ManagedTrace): one System.Diagnostics.StackTrace each time (~5-20 us).
-                // - Lean (FIXES row 267, LeanTrace): the entry with no stack (~15 ns).
+                // - Lean (FIXES row 267, LeanTrace): the entry with no stack (~15 ns), auto-boosted to Fast for 7200 ticks
+                //   on desync/rejoin.
                 // The trace hash is the random state alone in every mode (tiered compilation can inline a frame away in one
                 // process and not another), so Fast, Slow and Lean PCs compare and the desync index is found. With
                 // -mptraceframehash the frames are hashed, and Lean then traces like Slow. The mode is not saved in the
                 // settings file (MpSettings.ExposeData); -mptracemode sets it for one run. The arbiter is started with the
                 // host's current mode (ArbiterLauncher).
                 if (Native.IsMono) return;
-                if (!ShouldAddStackTraceForDesyncLog()) return;
+                if (!ShouldTraceBase()) return;
+                int ringSlot = RecordRandRing();
+                if (Multiplayer.game.sync.DropTraceAtCap()) return;
                 switch (Multiplayer.settings?.desyncTracingMode)
                 {
                     case DesyncTracingMode.Fast:
-                        FastTrace();
+                        FastTrace(ringSlot);
                         break;
                     case DesyncTracingMode.Slow:
                         ManagedTrace();
                         break;
                     case DesyncTracingMode.Lean:
                         if (HashManagedFrames) ManagedTrace();
+                        else if (FastBoostActive) FastTrace(ringSlot);
                         else LeanTrace();
                         break;
                 }
@@ -69,7 +170,9 @@ namespace Multiplayer.Client.Desyncs
                 return;
             }
 
-            if (!ShouldAddStackTraceForDesyncLog()) return;
+            if (!ShouldTraceBase()) return;
+            RecordRandRing();
+            if (Multiplayer.game.sync.DropTraceAtCap()) return;
 
             var logItem = StackTraceLogItemRaw.GetFromPool();
             var trace = logItem.raw;
@@ -156,9 +259,11 @@ namespace Multiplayer.Client.Desyncs
             bool hashFrames = HashManagedFrames;
 
             if (hashFrames)
+            {
+                var arr = logItem.sharedMethods ?? logItem.methods;
                 for (int i = 0; i < depth; i++)
                 {
-                    var method = logItem.methods[i];
+                    var method = arr[i];
                     if (method == null) continue;
 
                     if (!managedNameHashes.TryGetValue(method, out int nameHash))
@@ -166,6 +271,7 @@ namespace Multiplayer.Client.Desyncs
 
                     hash = Gen.HashCombineInt(hash, nameHash);
                 }
+            }
 
             // The depth varies with inlining like the frames do
             Multiplayer.game.sync.TryAddStackTraceForDesyncLogRaw(logItem, depth, hash, hashDepth: hashFrames);
@@ -179,7 +285,7 @@ namespace Multiplayer.Client.Desyncs
         // addresses. A stack it can't vouch for takes ManagedTrace. Where the unwinder can't run (not Windows x64) or
         // after an unexpected error, Fast records Lean entries: same entries and hashes as the other modes, no stack.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void FastTrace()
+        private static void FastTrace(int ringSlot = -1)
         {
             if (fastTraceDisabled || !FastManagedTrace.Supported)
             {
@@ -217,8 +323,11 @@ namespace Multiplayer.Client.Desyncs
                 return;
             }
 
+            if (ringSlot >= 0)
+                randRing[ringSlot].frames = frames;
+
             var logItem = StackTraceLogItemManaged.GetFromPool();
-            Array.Copy(frames, logItem.methods, frames.Length);
+            logItem.sharedMethods = frames;
             AddManagedTrace(logItem, frames.Length);
         }
 
@@ -242,7 +351,7 @@ namespace Multiplayer.Client.Desyncs
                 hashDepth: false);
         }
 
-        public static bool ShouldAddStackTraceForDesyncLog()
+        private static bool ShouldTraceBase()
         {
             // 1.7 lab, FIXES row 152: only the simulation's own thread adds traces. A background job that draws Rand while
             // the map ticks (Map Preview's preview thread, lab F1) entered one PC's trace list and ended the session.
@@ -252,10 +361,6 @@ namespace Multiplayer.Client.Desyncs
             if (Multiplayer.settings.desyncTracingMode == DesyncTracingMode.None) return false;
             if (Multiplayer.game == null) return false;
 
-            // The opinion being built is full (SyncOpinion.MaxTraceHashes): the trace would be dropped, so don't
-            // pay for capturing it
-            if (Multiplayer.game.sync.DropTraceAtCap()) return false;
-
             if (!Multiplayer.game.gameComp.logDesyncTraces) return false;
 
             if (Rand.stateStack.Count > 1) return false;
@@ -264,6 +369,15 @@ namespace Multiplayer.Client.Desyncs
             if (!Multiplayer.Ticking && !Multiplayer.ExecutingCmds) return false;
 
             return ignoreTraces == 0;
+        }
+
+        public static bool ShouldAddStackTraceForDesyncLog()
+        {
+            if (!ShouldTraceBase()) return false;
+
+            // The opinion being built is full (SyncOpinion.MaxTraceHashes): the trace would be dropped, so don't
+            // pay for capturing it
+            return !Multiplayer.game.sync.DropTraceAtCap();
         }
     }
 

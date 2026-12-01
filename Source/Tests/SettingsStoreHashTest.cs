@@ -135,4 +135,46 @@ public class SettingsStoreHashTest
         var restored = SettingsStoreHash.UnpackGzip(SettingsStoreHash.CombineChunks(chunks));
         restored.Should().Equal(lines);
     }
+
+    [Test]
+    public void ActiveFolderFilter_SkipsOrphanedModFilesAndKeepsActiveAndSharedStores()
+    {
+        var withOrphan = Base.Append(("Config/Mod_888_OrphanedMod.xml", "stale")).ToArray();
+        var root = MakeRoot(withOrphan);
+
+        var files = SettingsStoreHash.ListStoreFiles(root, ignoredFolders: ["999"], activeFolders: ["111", "999"]);
+
+        files.Should().Equal(
+            "Config/ModSettingsFrameworkMod_Settings.xml",
+            "Config/Mod_111_RjwMod.xml",
+            "HugsLib/ModSettings.xml");
+    }
+
+    [Test]
+    public void CanonicalXmlHashing_IgnoresFormattingCommentsAndUiLeafKeys()
+    {
+        const string hostXml =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" +
+            "<SettingsBlock>\r\n" +
+            "  <!-- comment -->\r\n" +
+            "  <ModSettings Class=\"Sim.Settings\">\r\n" +
+            "    <windowSizes><w>100</w></windowSizes>\r\n" +
+            "    <logUnpatchedDefs>True</logUnpatchedDefs>\r\n" +
+            "    <simValue>42</simValue>\r\n" +
+            "  </ModSettings>\r\n" +
+            "</SettingsBlock>\r\n";
+
+        const string localXml =
+            "<SettingsBlock><ModSettings Class=\"Sim.Settings\"><simValue>42</simValue><logUnpatchedDefs>False</logUnpatchedDefs></ModSettings></SettingsBlock>";
+
+        const string changedXml =
+            "<SettingsBlock><ModSettings Class=\"Sim.Settings\"><simValue>99</simValue></ModSettings></SettingsBlock>";
+
+        var a = SettingsStoreHash.ComputeLines(MakeRoot(("Config/Mod_111_Sim.xml", hostXml)), null, ["111"]);
+        var b = SettingsStoreHash.ComputeLines(MakeRoot(("Config/Mod_111_Sim.xml", localXml)), null, ["111"]);
+        var c = SettingsStoreHash.ComputeLines(MakeRoot(("Config/Mod_111_Sim.xml", changedXml)), null, ["111"]);
+
+        SettingsStoreHash.Diff(a, b).Should().BeEmpty();
+        SettingsStoreHash.Diff(a, c).Should().Equal("Config/Mod_111_Sim.xml");
+    }
 }

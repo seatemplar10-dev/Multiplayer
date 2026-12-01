@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Multiplayer.Client.AsyncTime;
 using Multiplayer.Client.Comp;
+using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Factions;
 using Multiplayer.Client.Patches;
 using Multiplayer.Client.Saving;
@@ -120,6 +121,7 @@ namespace Multiplayer.Client
             {
                 map.MapPreTick();
                 mapTicks++;
+                Factions.IdeoIsolation.OnMapTicked(map);
                 Find.TickManager.ticksGameInt = mapTicks;
 
                 //Either This line or PathFinderPatch can be commented out
@@ -325,6 +327,7 @@ namespace Multiplayer.Client
             catch (Exception e)
             {
                 MpLog.Error($"Map cmd exception ({cmdType}): {e}");
+                SyncTrace.Poison("MapCmd", cmdType.ToString(), e, requireSimActive: false);
             }
             finally
             {
@@ -363,7 +366,7 @@ namespace Multiplayer.Client
 
                 keepTheMap = false;
 
-                Multiplayer.game.sync.TryAddCommandRandomState(randState);
+                Multiplayer.game.sync.TryAddCommandRandomState(randState, cmd);
                 if (!oldView109)
                     WorldCurrentMapPin.FlushViewSwitch();
 

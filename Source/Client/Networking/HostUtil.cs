@@ -164,7 +164,30 @@ namespace Multiplayer.Client
             Faction faction = new Faction { loadID = Find.UniqueIDsManager.GetNextFactionID(), def = def };
 
             faction.ideos = new FactionIdeosTracker(faction);
-            faction.ideos.ChooseOrGenerateIdeo(new IdeoGenerationParms());
+
+            var sourceIdeo = Faction.OfPlayerSilentFail?.ideos?.PrimaryIdeo;
+            if (Find.IdeoManager != null
+                && (Find.IdeoManager.classicMode || sourceIdeo is { classicMode: true })
+                && sourceIdeo != null
+                && Scribe.mode == LoadSaveMode.Inactive)
+            {
+                var clonedIdeo = Factions.IdeoCloner.CloneClassicIdeo(sourceIdeo, Gen.HashCombineInt(faction.loadID, sourceIdeo.id));
+                if (clonedIdeo != null)
+                {
+                    if (name == "Spectator")
+                        clonedIdeo.hidden = true;
+                    clonedIdeo.initialPlayerIdeo = false;
+                    faction.ideos.SetPrimary(clonedIdeo);
+                }
+                else
+                {
+                    faction.ideos.ChooseOrGenerateIdeo(new IdeoGenerationParms());
+                }
+            }
+            else
+            {
+                faction.ideos.ChooseOrGenerateIdeo(new IdeoGenerationParms());
+            }
 
             foreach (Faction other in Find.FactionManager.AllFactionsListForReading)
                 faction.TryMakeInitialRelationsWith(other);

@@ -141,7 +141,8 @@ namespace Multiplayer.Client
         public void ScheduleCommand(ScheduledCommand cmd)
         {
             MpLog.Debug(cmd.ToString());
-            dataSnapshot.MapCmds.GetOrAddNew(cmd.mapId).Add(cmd);
+            int bucket = (cmd.mapId == ScheduledCommand.Global || consistentCommandOrder) ? ScheduledCommand.Global : cmd.mapId;
+            dataSnapshot.MapCmds.GetOrAddNew(bucket).Add(cmd);
 
             if (Current.ProgramState != ProgramState.Playing) return;
 

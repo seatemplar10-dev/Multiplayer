@@ -27,6 +27,8 @@ namespace Multiplayer.Client
         // help with debugging in case something goes wrong.
         public List<StackTraceLogItem> desyncStackTraces = new();
         public List<int> desyncStackTraceHashes = new();
+        // Local-only diagnostic log of commands executed in this opinion window (never sent over wire)
+        public List<string> executedCommands = new();
         public bool simulating;
         public RoundModeEnum roundMode;
 
@@ -94,7 +96,24 @@ namespace Multiplayer.Client
                 return "Wrong random state for the world";
 
             if (!commandRandomStates.SequenceEqual(other.commandRandomStates))
-                return "Random state from commands doesn't match";
+            {
+                var localStates = isLocalClientsOpinion ? commandRandomStates : other.commandRandomStates;
+                var remoteStates = isLocalClientsOpinion ? other.commandRandomStates : commandRandomStates;
+                int minCount = Math.Min(localStates.Count, remoteStates.Count);
+                int diffIdx = minCount;
+                for (int i = 0; i < minCount; i++)
+                {
+                    if (localStates[i] != remoteStates[i])
+                    {
+                        diffIdx = i;
+                        break;
+                    }
+                }
+                string atDetail = diffIdx < minCount
+                    ? $"first diff at [{diffIdx}]: local={localStates[diffIdx]} vs remote={remoteStates[diffIdx]}"
+                    : $"length diff at [{diffIdx}]";
+                return $"Random state from commands doesn't match (local.Count={localStates.Count}, remote.Count={remoteStates.Count}, {atDetail})";
+            }
 
             if (!simulating && !other.simulating && desyncStackTraceHashes.Any() && other.desyncStackTraceHashes.Any() && !SyncOpinion.TraceHashesMatch(desyncStackTraceHashes, other.desyncStackTraceHashes))
                 return "Trace hashes don't match";
@@ -209,19 +228,28 @@ namespace Multiplayer.Client
             var end = diffAt + Multiplayer.settings.desyncTracesRadius;
             var traceId = start;
 
-            return
+            var result =
                 $"Trace count: {desyncStackTraces.Count}\nTrace of first desynced map random state:\n{diffAt} {desyncStackTraces.ElementAtOrDefault(diffAt)}" +
                 "\n\nContext traces:\n" +
                 desyncStackTraces
                 .Skip(start)
                 .Take(end - start)
                 .Join(a => traceId++ + " " + a, "\n\n");
+
+            if (executedCommands.Count > 0)
+            {
+                result += $"\n\nExecuted commands ({executedCommands.Count}):\n" +
+                    string.Join("\n", executedCommands);
+            }
+
+            return result;
         }
 
         public void Clear()
         {
             for (int i = 0; i < desyncStackTraces.Count; i++)
                 desyncStackTraces[i].Dispose();
+            executedCommands.Clear();
         }
     }
 }

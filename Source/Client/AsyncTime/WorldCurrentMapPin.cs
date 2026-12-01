@@ -574,6 +574,7 @@ static class WorldCurrentMapPinLongEventPatch
         catch (Exception e)
         {
             Log.Error($"[row 548] Finalizer: {e}");
+            Desyncs.SyncTrace.Poison("LongEventFinalizer", "Pin", e, requireSimActive: true);
         }
         finally
         {

@@ -579,6 +579,7 @@ namespace Multiplayer.Client
 
         private void HostFromSpSaveFile(ServerSettings settings)
         {
+            SaveLoad.DisposeCurrentGameSafe();
             LongEventHandler.QueueLongEvent(() =>
             {
                 MemoryUtility.ClearAllMapsAndWorld();

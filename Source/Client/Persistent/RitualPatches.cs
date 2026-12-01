@@ -43,7 +43,7 @@ namespace Multiplayer.Client.Persistent
         {
             if (__instance is RitualBeginProxy proxy)
             {
-                proxy.Session.Start();
+                proxy.Session?.Start();
                 return false;
             }
 
@@ -63,7 +63,8 @@ namespace Multiplayer.Client.Persistent
                 tempDialog.PostOpen(); // Completes initialization
 
                 var comp = tempDialog.map.MpComp();
-                var session = comp.sessionManager.GetFirstOfType<RitualSession>();
+                var currentFaction = Faction.OfPlayer;
+                var session = comp.sessionManager.GetFirstOfType<RitualSession>(s => s.BelongsTo(currentFaction));
 
                 if (session != null &&
                     (session.data.ritual != tempDialog.ritual ||
@@ -101,7 +102,15 @@ namespace Multiplayer.Client.Persistent
                         data.isGravshipRitual = false;
                     }
 
-                    session = comp.CreateRitualSession(data);
+                    var newSession = new RitualSession(tempDialog.map, data);
+                    if (comp.sessionManager.AddSession(newSession))
+                    {
+                        session = newSession;
+                    }
+                    else
+                    {
+                        Log.Error($"Failed trying to create a session of type {nameof(RitualSession)} - prior session did not exist and creating session failed.");
+                    }
                 }
 
                 if (TickPatch.currentExecutingCmdIssuedBySelf)

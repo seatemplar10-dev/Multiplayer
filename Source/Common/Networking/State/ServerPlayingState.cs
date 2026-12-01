@@ -15,10 +15,12 @@ namespace Multiplayer.Common
         [PacketHandler(Packets.Client_RequestRejoin)]
         public void HandleRejoin(ByteReader data)
         {
-            connection.ChangeState(ConnectionStateEnum.ServerLoading);
             Player.ResetTimeVotes();
+            Player.currentMapId = -1;
+            Player.hasReportedCurrentMap = false;
             // FIXES row 438: a rejoin (Try resync) keeps Playing/Desynced otherwise; Simulating makes the hold count it until Client_WorldReady
             if (!MultiplayerServer.rejoinHoldOff && !Player.IsHost && !Player.IsArbiter) Player.UpdateStatus(PlayerStatus.Simulating);
+            connection.ChangeState(ConnectionStateEnum.ServerLoading);
         }
 
         [TypedPacketHandler]

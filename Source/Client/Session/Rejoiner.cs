@@ -1,4 +1,6 @@
 ﻿using System;
+using Multiplayer.Client.Desyncs;
+using Multiplayer.Client.Patches;
 using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using Verse;
@@ -11,6 +13,7 @@ public static class Rejoiner
     public static void ReturnToEntry(Action onFinished)
     {
         LongEventHandler.ClearQueuedEvents();
+        SaveLoad.DisposeCurrentGameSafe();
         LongEventHandler.QueueLongEvent(() =>
         {
             MemoryUtility.ClearAllMapsAndWorld();
@@ -30,6 +33,10 @@ public static class Rejoiner
 
         // 1.7 lab, FIXES row 118: the rejoin load (a multifaction snapshot) has no current map; Loader.PostLoad gives this view back
         AsyncTime.WorldCurrentMapPin.RememberViewForReload();
+
+        VTRSync.Reset();
+        SyncFieldUtil.ClearAllBufferedChanges();
+        DeferredStackTracing.TriggerFastBoost("rejoin");
 
         Multiplayer.Client.Send(Packets.Client_RequestRejoin);
 

@@ -10,7 +10,11 @@ public class RitualBeginProxy : Dialog_BeginRitual, ISwitchToMap
 {
     public static RitualBeginProxy drawing;
 
-    public RitualSession Session => map.MpComp().sessionManager.GetFirstOfType<RitualSession>();
+    public int sessionId = -1;
+
+    public RitualSession Session => sessionId >= 0
+        ? map.MpComp().sessionManager.GetFirstWithId<RitualSession>(sessionId)
+        : map.MpComp().sessionManager.GetFirstOfType<RitualSession>(s => s.BelongsTo(Faction.OfPlayer));
 
     // In the base type, the unused fields are used to create RitualRoleAssignments which already exist in an MP session
     // They are here to help keep the base constructor in sync with this one
@@ -53,7 +57,7 @@ public class RitualBeginProxy : Dialog_BeginRitual, ISwitchToMap
         if (ritual is { ideo: not null })
         {
             cachedRoles.AddRange(ritual.ideo.RolesListForReading.Where(r => !r.def.leaderRole));
-            Precept_Role preceptRole = Faction.OfPlayer.ideos.PrimaryIdeo.RolesListForReading.FirstOrDefault(p => p.def.leaderRole);
+            Precept_Role preceptRole = Faction.OfPlayer?.ideos?.PrimaryIdeo?.RolesListForReading.FirstOrDefault(p => p.def.leaderRole);
             if (preceptRole != null)
                 cachedRoles.Add(preceptRole);
             cachedRoles.SortBy(x => x.def.displayOrderInImpact);
@@ -63,6 +67,7 @@ public class RitualBeginProxy : Dialog_BeginRitual, ISwitchToMap
     public override void DoWindowContents(Rect inRect)
     {
         drawing = this;
+        TimeSnapshot? prevTime = null;
 
         try
         {
@@ -72,15 +77,20 @@ public class RitualBeginProxy : Dialog_BeginRitual, ISwitchToMap
             {
                 soundClose = SoundDefOf.Click;
                 Close();
+                return;
             }
 
             // Make space for the "Switch to map" button
             inRect.yMin += 20f;
 
+            if (Multiplayer.Client != null && map != null)
+                prevTime = TimeSnapshot.GetAndSetFromMap(map);
+
             base.DoWindowContents(inRect);
         }
         finally
         {
+            prevTime?.Set();
             drawing = null;
         }
     }

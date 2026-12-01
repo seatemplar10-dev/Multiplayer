@@ -174,4 +174,43 @@ public class StandaloneMapStreamingTest
         Assert.That(server.worldData.mapCmds, Is.Empty);
         Assert.That(conn.SentPackets, Does.Contain(Packets.Server_Debug));
     }
+
+    [Test]
+    public void NonStandaloneCommands_StoreInUnifiedGlobalBucketInArrivalOrder()
+    {
+        server.IsStandaloneServer = false;
+        var (p1, _) = AddPlayer("p1", 0);
+        server.gameTimer = 100;
+
+        server.commands.Send(CommandType.Designator, 0, 0, [1], sourcePlayer: p1);
+        server.commands.Send(CommandType.PlayerCount, 0, ScheduledCommand.Global, [2], sourcePlayer: p1);
+        server.commands.Send(CommandType.Designator, 0, 1, [3], sourcePlayer: p1);
+
+        Assert.That(server.worldData.mapCmds.ContainsKey(0), Is.False);
+        Assert.That(server.worldData.mapCmds.ContainsKey(1), Is.False);
+        Assert.That(server.worldData.mapCmds[ScheduledCommand.Global], Has.Count.EqualTo(3));
+
+        var cmds = server.worldData.mapCmds[ScheduledCommand.Global]
+            .Select(raw => ScheduledCommand.Deserialize(new ByteReader(raw)))
+            .ToList();
+        Assert.That(cmds.Select(c => c.mapId), Is.EqualTo(new[] { 0, ScheduledCommand.Global, 1 }));
+    }
+
+    [Test]
+    public void HandleRejoin_ResetsPlayerMapAndTimeVotesBeforeLoading()
+    {
+        server.IsStandaloneServer = false;
+        server.worldData.savedGame = [1];
+        server.worldData.sessionData = [2];
+        var (player, conn) = AddPlayer("rejoiner", 3, hasReportedCurrentMap: true);
+        player.status = PlayerStatus.Desynced;
+
+        var state = player.conn.GetState<ServerPlayingState>()!;
+        state.HandleRejoin(new ByteReader([]));
+
+        Assert.That(player.currentMapId, Is.EqualTo(-1));
+        Assert.That(player.hasReportedCurrentMap, Is.False);
+        Assert.That(player.status, Is.EqualTo(PlayerStatus.Simulating));
+        Assert.That(server.worldData.mapCmds[ScheduledCommand.Global], Has.Count.EqualTo(1));
+    }
 }

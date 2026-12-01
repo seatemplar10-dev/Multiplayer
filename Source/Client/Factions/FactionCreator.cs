@@ -344,7 +344,12 @@ public static class FactionCreator
             var spectator = Multiplayer.WorldComp?.spectatorFaction;
             var source = Find.FactionManager.AllFactionsListForReading
                 .FirstOrDefault(f => f.IsPlayer && f != spectator && f.ideos?.PrimaryIdeo != null);
-            faction.ideos.SetPrimary((source ?? Faction.OfPlayer).ideos.PrimaryIdeo);
+            var sourceIdeo = (source ?? Faction.OfPlayer)?.ideos?.PrimaryIdeo;
+            if (sourceIdeo != null)
+            {
+                var clonedIdeo = IdeoCloner.CloneClassicIdeo(sourceIdeo, Gen.HashCombineInt(faction.loadID, sourceIdeo.id));
+                faction.ideos.SetPrimary(clonedIdeo ?? sourceIdeo);
+            }
         }
         else
         {

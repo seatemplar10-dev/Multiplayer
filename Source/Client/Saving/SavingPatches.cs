@@ -63,6 +63,12 @@ namespace Multiplayer.Client.Saving
     [HarmonyPatch(typeof(MemoryUtility), nameof(MemoryUtility.ClearAllMapsAndWorld))]
     static class ClearAllPatch
     {
+        static void Prefix()
+        {
+            if (Current.Game != null && UnityData.IsInMainThread)
+                SaveLoad.DisposeCurrentGameSafe();
+        }
+
         static void Postfix()
         {
             CacheAverageTileTemperature.Clear();

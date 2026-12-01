@@ -135,10 +135,12 @@ namespace Multiplayer.Client.AsyncTime
         {
             if (PreDrawCalcMarker.calculating == null) return;
             if (Multiplayer.Client == null) return;
+            if (Find.CurrentMap == null || Find.World?.renderer == null) return;
             if (WorldRendererUtility.WorldSelected) return;
 
             var map = PreDrawCalcMarker.calculating.Map ?? Find.CurrentMap;
-            var asyncTime = map.AsyncTime();
+            var asyncTime = map?.AsyncTime();
+            if (asyncTime == null) return;
             var timeSpeed = Multiplayer.IsReplay ? TickPatch.replayTimeSpeed : asyncTime.DesiredTimeSpeed;
 
             __result = TickPatch.Simulating ? 6 : asyncTime.ActualRateMultiplier(timeSpeed);
@@ -151,11 +153,12 @@ namespace Multiplayer.Client.AsyncTime
         static void Postfix(ref bool __result)
         {
             if (Multiplayer.Client == null) return;
+            if (Find.CurrentMap == null || Find.World?.renderer == null) return;   // 1.7 lab (FIXES row 189 + Disco.UnityHook NRE): guard before WorldSelected touches Find.World.renderer
             if (WorldRendererUtility.WorldSelected) return;
             if (FactionCreator.generatingMap) return;
-            if (Find.CurrentMap == null) return;   // 1.7 lab (FIXES row 189): a spectator has no map, and under ProgramState.Entry (the starting-pawn page) WorldSelected is false
 
             var asyncTime = Find.CurrentMap.AsyncTime();
+            if (asyncTime == null) return;
             var timeSpeed = Multiplayer.IsReplay ? TickPatch.replayTimeSpeed : asyncTime.DesiredTimeSpeed;
 
             __result = asyncTime.ActualRateMultiplier(timeSpeed) == 0;

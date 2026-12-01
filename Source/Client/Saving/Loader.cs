@@ -30,6 +30,7 @@ public static class Loader
 
         if (changeScene)
         {
+            SaveLoad.DisposeCurrentGameSafe();
             LongEventHandler.QueueLongEvent(() =>
             {
                 MemoryUtility.ClearAllMapsAndWorld();

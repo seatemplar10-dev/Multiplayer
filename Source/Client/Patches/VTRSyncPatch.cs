@@ -70,7 +70,7 @@ namespace Multiplayer.Client.Patches
 
         public static void SendViewedMapUpdate(int previous, int current)
         {
-            if (Multiplayer.reloading)
+            if (Multiplayer.reloading || TickPatch.Simulating || Multiplayer.IsReplay)
                 return;
 
             string warn = string.Empty;
@@ -83,10 +83,31 @@ namespace Multiplayer.Client.Patches
             lastMovedToMapId = current;
         }
 
+        // Called once catch-up simulation finishes (Client_WorldReady) so initial view is reported cleanly after loading
+        public static void ReportCurrentView()
+        {
+            if (Multiplayer.Client == null || Multiplayer.reloading || Multiplayer.IsReplay) return;
+            if (lastMovedToMapId != InvalidMapId) return;
+
+            bool worldSelected = Find.World?.renderer != null && WorldRendererUtility.WorldSelected;
+            int targetMap = worldSelected
+                ? WorldMapId
+                : (Find.CurrentMap?.uniqueID ?? InvalidMapId);
+            if (targetMap == InvalidMapId) return;
+
+            int currentTick = Find.TickManager?.TicksGame ?? 0;
+            MpLog.Debug($"VTR ReportCurrentView: {InvalidMapId}->{targetMap} @ tick {currentTick}");
+            Multiplayer.Client.SendCommand(CommandType.PlayerCount, ScheduledCommand.Global, ByteWriter.GetBytes(InvalidMapId, targetMap));
+            lastMovedToMapId = targetMap;
+            lastSentAtTick = currentTick;
+            WorldRenderModePatch.SetLastRenderMode(worldSelected ? WorldRenderMode.Planet : WorldRenderMode.None);
+        }
+
         public static void Reset()
         {
             lastMovedToMapId = InvalidMapId;
             lastSentAtTick = -1;
+            WorldRenderModePatch.SetLastRenderMode(WorldRenderMode.None);
         }
     }
 
@@ -95,7 +116,7 @@ namespace Multiplayer.Client.Patches
     {
         static void Prefix(Map value)
         {
-            if (Multiplayer.Client == null) return;
+            if (Multiplayer.Client == null || Multiplayer.reloading || TickPatch.Simulating || Multiplayer.IsReplay) return;
 
             try
             {
@@ -135,9 +156,11 @@ namespace Multiplayer.Client.Patches
     {
         private static WorldRenderMode lastRenderMode = WorldRenderMode.None;
 
+        public static void SetLastRenderMode(WorldRenderMode mode) => lastRenderMode = mode;
+
         static void Postfix(WorldRenderMode __result)
         {
-            if (Multiplayer.Client == null) return;
+            if (Multiplayer.Client == null || Multiplayer.reloading || TickPatch.Simulating || Multiplayer.IsReplay) return;
 
             try
             {

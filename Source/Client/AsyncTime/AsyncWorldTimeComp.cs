@@ -109,6 +109,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         {
             Find.TickManager.DoSingleTick();
             worldTicks++;
+            Factions.IdeoIsolation.OnWorldTicked();
             Multiplayer.WorldComp.TickWorldSessions();
 
             if (ModsConfig.BiotechActive)
@@ -273,6 +274,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         catch (Exception e)
         {
             Log.Error($"World cmd exception ({cmdType}): {e}");
+            SyncTrace.Poison("WorldCmd", cmdType.ToString(), e, requireSimActive: false);
         }
         finally
         {
@@ -287,7 +289,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
             TickPatch.currentExecutingCmdIssuedBySelf = false;
             TickPatch.currentExecutingCmdType = null;
 
-            Multiplayer.game.sync.TryAddCommandRandomState(randState);
+            Multiplayer.game.sync.TryAddCommandRandomState(randState, cmd);
             WorldCurrentMapPin.FlushViewSwitch();
 
             if (cmdType != CommandType.GlobalTimeSpeed)

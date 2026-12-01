@@ -182,6 +182,7 @@ namespace Multiplayer.Client
         {
             if (packet.mode == ServerTracesPacket.Mode.Request)
             {
+                DeferredStackTracing.TriggerFastBoost("desync trace request");
                 var known = Multiplayer.game.sync.knownClientOpinions;
                 var info = known.FirstOrDefault(b => b.startTick == packet.tick);
                 // First line names the answering side: the report keeps the file name host_traces.txt, but since
@@ -233,7 +234,11 @@ namespace Multiplayer.Client
 
         // FIXES row 447: the desynced client's own traces; the host writes Desync-host-<tick>.zip from them
         [TypedPacketHandler]
-        public void HandleDesyncTraces(ServerDesyncTracesPacket packet) => DesyncCollector.OnClientTraces(packet);
+        public void HandleDesyncTraces(ServerDesyncTracesPacket packet)
+        {
+            DeferredStackTracing.TriggerFastBoost("client desync traces");
+            DesyncCollector.OnClientTraces(packet);
+        }
 
         [TypedPacketHandler]
         public void HandleDebug(ServerDebugPacket _) => Rejoiner.DoRejoin();
@@ -259,6 +264,10 @@ namespace Multiplayer.Client
             {
                 Multiplayer.game.ChangeRealPlayerFaction(factionId);
                 Session.myFactionId = factionId;
+                var faction = Multiplayer.RealPlayerFaction;
+                if (!Multiplayer.IsReplay && Current.Game != null && Current.Game.currentMapIndex < 0
+                    && faction != null && faction.IsPlayer && faction != Multiplayer.WorldComp?.spectatorFaction)
+                    AsyncTime.WorldCurrentMapPin.RestoreViewAfterLoad(faction, Multiplayer.WorldComp?.spectatorFaction);
             }
         }
     }

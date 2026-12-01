@@ -12,7 +12,7 @@ public class ConvertToSp
             SaveReplay();
             PrepareSingleplayer();
             PrepareLoading();
-        }, "Play", "MpConvertingToSp", true, null);
+        }, "Play", "MpConvertingToSp", false, null);
     }
 
     private static void SaveReplay()
@@ -40,6 +40,7 @@ public class ConvertToSp
         Multiplayer.StopMultiplayer();
 
         var doc = SaveLoad.SaveGameToDoc();
+        SaveLoad.DisposeCurrentGameSafe();
         MemoryUtility.ClearAllMapsAndWorld();
 
         Current.Game = new Game

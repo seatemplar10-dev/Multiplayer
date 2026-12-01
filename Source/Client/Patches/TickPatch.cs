@@ -5,6 +5,7 @@ using System.Linq;
 using HarmonyLib;
 using LudeonTK;
 using Multiplayer.Client.AsyncTime;
+using Multiplayer.Client.Desyncs;
 using Multiplayer.Common;
 using Multiplayer.Common.Networking.Packet;
 using RimWorld.Planet;
@@ -233,6 +234,7 @@ namespace Multiplayer.Client
 
             ticksToRun -= 1;
             Timer += 1;
+            DeferredStackTracing.TickBoost();
 
             tickTimer.Stop();
 
@@ -261,6 +263,7 @@ namespace Multiplayer.Client
                 catch (Exception e)
                 {
                     Log.Error($"Exception during ticking {tickable}: {e}");
+                    SyncTrace.Poison("Tick", tickable.GetType().Name, e, requireSimActive: false);
                 }
             }
         }

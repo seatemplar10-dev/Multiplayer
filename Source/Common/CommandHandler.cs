@@ -46,9 +46,11 @@ namespace Multiplayer.Common
                 data);
             byte[] toSave = ScheduledCommand.Serialize(cmd);
 
-            // todo cull target players if not global
-            server.worldData.mapCmds.GetOrAddNew(mapId).Add(toSave);
-            server.worldData.tmpMapCmds?.GetOrAddNew(mapId).Add(toSave);
+            // Keep all non-standalone commands (Global + per-map) in one arrival-ordered list under ScheduledCommand.Global
+            // so joiners/rejoiners replay commands in exact server send order matching live clients (consistentCommandOrder).
+            int bucket = server.CanUseStandaloneMapStreaming(mapId) ? mapId : ScheduledCommand.Global;
+            server.worldData.mapCmds.GetOrAddNew(bucket).Add(toSave);
+            server.worldData.tmpMapCmds?.GetOrAddNew(bucket).Add(toSave);
 
             if (server.CanUseStandaloneMapStreaming(mapId))
             {

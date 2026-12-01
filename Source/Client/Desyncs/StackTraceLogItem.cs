@@ -100,14 +100,18 @@ namespace Multiplayer.Client
     public class StackTraceLogItemManaged : StackTraceLogItemRaw
     {
         public MethodBase[] methods = new MethodBase[MaxDepth];
+        // Shared interned frame array from FastManagedTrace (read-only; avoids Array.Copy and Array.Clear on the Fast path)
+        public MethodBase[] sharedMethods;
 
         public override string StackTraceString
         {
             get
             {
+                var arr = sharedMethods ?? methods;
                 var builder = new StringBuilder();
-                for (int i = 0; i < depth; i++)
-                    builder.AppendLine(methods[i]?.FullDescription() ?? "Null");
+                int limit = Math.Min(depth, arr.Length);
+                for (int i = 0; i < limit; i++)
+                    builder.AppendLine(arr[i]?.FullDescription() ?? "Null");
                 return builder.ToString();
             }
         }
@@ -119,7 +123,10 @@ namespace Multiplayer.Client
 
         public override void Dispose()
         {
-            Array.Clear(methods, 0, methods.Length);
+            if (sharedMethods != null)
+                sharedMethods = null;
+            else
+                Array.Clear(methods, 0, methods.Length);
             Clear();
             SimplePool<StackTraceLogItemManaged>.Return(this);
         }

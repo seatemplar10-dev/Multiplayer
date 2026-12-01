@@ -44,6 +44,16 @@ namespace Multiplayer.Client
             {
                 LongEventHandler.ExecuteWhenFinished(() =>
                 {
+                    if (Multiplayer.Client == null || Current.Game == null) return;
+
+                    if (!Multiplayer.IsReplay && Current.Game.currentMapIndex < 0)
+                    {
+                        var myFaction = Multiplayer.RealPlayerFaction
+                            ?? Find.FactionManager?.GetById(Multiplayer.session?.myFactionId ?? -1)
+                            ?? Multiplayer.WorldComp?.spectatorFaction;
+                        AsyncTime.WorldCurrentMapPin.RestoreViewAfterLoad(myFaction, Multiplayer.WorldComp?.spectatorFaction);
+                    }
+
                     // Inits all caches
                     foreach (ITickable tickable in TickPatch.AllTickables)
                         tickable.Tick();

@@ -1,7 +1,20 @@
+using System.Collections.Generic;
 using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client;
+
+public class FactionRitualState : IExposable
+{
+    public int abilityOnCooldownUntilTick = -1;
+    public int lastFinishedTick = -1;
+
+    public void ExposeData()
+    {
+        Scribe_Values.Look(ref abilityOnCooldownUntilTick, "abilityOnCooldownUntilTick", -1);
+        Scribe_Values.Look(ref lastFinishedTick, "lastFinishedTick", -1);
+    }
+}
 
 public class FactionWorldData : IExposable
 {
@@ -16,6 +29,14 @@ public class FactionWorldData : IExposable
     public History history;
     public Storyteller storyteller;
     public StoryWatcher storyWatcher;
+
+    // Monotonic per-faction active clock & per-faction ritual runtime state (backwards-compatible defaults for older saves)
+    public int factionActiveTicks = -1;
+    public int lastActiveAdvanceMpTick = -1;
+    public int activeAdvancesThisMpTick;
+    public int lastAdvanceSourceId = int.MinValue;
+    public int curSourceAdvancesThisMpTick;
+    public Dictionary<int, FactionRitualState> ritualStates = new();
 
     public FactionWorldData() { }
 
@@ -33,6 +54,13 @@ public class FactionWorldData : IExposable
         Scribe_Deep.Look(ref storyteller, "storyteller");
         Scribe_Deep.Look(ref storyWatcher, "storyWatcher");
 
+        Scribe_Values.Look(ref factionActiveTicks, "factionActiveTicks", -1);
+        Scribe_Values.Look(ref lastActiveAdvanceMpTick, "lastActiveAdvanceMpTick", -1);
+        Scribe_Values.Look(ref activeAdvancesThisMpTick, "activeAdvancesThisMpTick", 0);
+        Scribe_Values.Look(ref lastAdvanceSourceId, "lastAdvanceSourceId", int.MinValue);
+        Scribe_Values.Look(ref curSourceAdvancesThisMpTick, "curSourceAdvancesThisMpTick", 0);
+        Scribe_Collections.Look(ref ritualStates, "ritualStates", LookMode.Value, LookMode.Deep);
+
         if (Scribe.mode == LoadSaveMode.LoadingVars)
         {
             researchManager ??= new ResearchManager();
@@ -45,6 +73,11 @@ public class FactionWorldData : IExposable
             storyteller ??= new Storyteller(Find.Storyteller.def, Find.Storyteller.difficultyDef,
                 Find.Storyteller.difficulty);
             storyWatcher ??= new StoryWatcher();
+            ritualStates ??= new Dictionary<int, FactionRitualState>();
+        }
+        else if (Scribe.mode == LoadSaveMode.PostLoadInit)
+        {
+            ritualStates ??= new Dictionary<int, FactionRitualState>();
         }
     }
 

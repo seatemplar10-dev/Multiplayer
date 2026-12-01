@@ -37,6 +37,7 @@ namespace Multiplayer.Client
         public MultiplayerGame()
         {
             DeferredStackTracing.acc = 0;
+            DeferredStackTracing.ResetRandRing();
             // Patches made before this game are final, and code addresses of collected dynamic methods are forgotten
             FastManagedTrace.Reset();
 

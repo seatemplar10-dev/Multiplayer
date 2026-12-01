@@ -74,13 +74,19 @@ namespace Multiplayer.Client
             return ModLister.GetModWithIdentifier(id);
         }
 
+        private static IEnumerable<ConfigEntry> ToConfigEntries(IEnumerable<ModConfig> configs) =>
+            configs.Select(c => new ConfigEntry(c.ModId, c.FileName, c.Contents));
+
         public static bool CompareToLocal(RemoteData remote)
         {
             return
                 remote.remoteRwVersion == VersionControl.CurrentVersionString &&
                 remote.CompareMods(activeModsSnapshot) == ModListDiff.None &&
                 remote.remoteFiles.DictsEqual(modFilesSnapshot) &&
-                (!remote.hasConfigs || remote.remoteModConfigs.EqualAsSets(SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList())));
+                (!remote.hasConfigs || ConfigDiffEngine.ConfigsMatch(
+                    ToConfigEntries(remote.remoteModConfigs),
+                    ToConfigEntries(SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList())),
+                    SyncConfigs.ignoredConfigsModIds));
         }
 
         // The parts of CompareToLocal that fail, for the log
@@ -101,14 +107,20 @@ namespace Multiplayer.Client
             if (remote.hasConfigs)
             {
                 var local = SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList());
-                if (!remote.remoteModConfigs.EqualAsSets(local))
+                var fileDiffs = ConfigDiffEngine.DiffConfigSets(
+                    ToConfigEntries(remote.remoteModConfigs),
+                    ToConfigEntries(local),
+                    SyncConfigs.ignoredConfigsModIds);
+                if (fileDiffs.Count > 0)
                 {
-                    static string Name(ModConfig c) => $"{c.ModId}/{c.FileName} ({c.Contents?.Length ?? 0} chars)";
-                    var remoteSet = remote.remoteModConfigs.ToHashSet();
-                    var localSet = local.ToHashSet();
-                    parts.Add($"configs: remote {remote.remoteModConfigs.Count} ({remoteSet.Count} distinct), local {local.Count} " +
-                              $"({localSet.Count} distinct); only remote: [{remoteSet.Except(localSet).Take(10).Join(Name, ", ")}]; " +
-                              $"only local: [{localSet.Except(remoteSet).Take(10).Join(Name, ", ")}]");
+                    static string TrimVal(string v) => v == null ? "<missing>" : (v.Length > 60 ? v.Substring(0, 60) + "..." : v);
+                    var filesSummary = fileDiffs.Take(10).Join(d => $"{d.ModId}/{d.FileName} ({d.Status})", ", ");
+                    var topKeys = fileDiffs
+                        .SelectMany(f => f.KeyDiffs.Select(k => $"{f.ModId}/{f.FileName}::{k.KeyPath} (host=\"{TrimVal(k.HostValue)}\", local=\"{TrimVal(k.LocalValue)}\")"))
+                        .Take(5)
+                        .ToList();
+                    var keysPart = topKeys.Count > 0 ? $"; top keys: [{string.Join(", ", topKeys)}]" : "";
+                    parts.Add($"configs: {fileDiffs.Count} file(s) differ [{filesSummary}]{keysPart}");
                 }
             }
 

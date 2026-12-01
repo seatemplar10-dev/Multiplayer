@@ -130,11 +130,75 @@ namespace Multiplayer.Client
             return snapshot;
         }
 
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Game, object> disposedGames = new();
+        private static readonly object DisposedGameMarker = new();
+
+        public static void DisposeCurrentGameSafe()
+        {
+            var game = Current.Game;
+            if (game == null) return;
+            if (disposedGames.TryGetValue(game, out _)) return;
+            disposedGames.Add(game, DisposedGameMarker);
+
+            // Close vanilla WorldGrid.Dispose() omission: it disposes planetLayers but skips globalLayers
+            try
+            {
+                var globalLayers = game.World?.grid?.GlobalLayers;
+                if (globalLayers != null)
+                {
+                    foreach (var layer in globalLayers)
+                    {
+                        try
+                        {
+                            layer?.Dispose();
+                        }
+                        catch (System.Exception e)
+                        {
+                            Log.Warning($"Multiplayer: exception disposing world global layer {layer?.GetType().Name}: {e}");
+                        }
+                    }
+                }
+            }
+            catch (System.Exception e)
+            {
+                Log.Warning($"Multiplayer: exception disposing world global layers: {e}");
+            }
+
+            // Dispose each map individually so one failing mod MapComponent.Dispose() cannot abort disposal of other maps or the world.
+            // Map.Dispose() is idempotent (checks Disposed), and Game.Dispose() does not touch musicManager.
+            if (game.Maps != null)
+            {
+                for (int i = 0; i < game.Maps.Count; i++)
+                {
+                    var map = game.Maps[i];
+                    if (map == null || map.Disposed) continue;
+                    try
+                    {
+                        map.Dispose();
+                    }
+                    catch (System.Exception e)
+                    {
+                        Log.Warning($"Multiplayer: exception disposing map {map.uniqueID}: {e}");
+                    }
+                }
+            }
+
+            try
+            {
+                game.Dispose();
+            }
+            catch (System.Exception e)
+            {
+                Log.Warning($"Multiplayer: exception disposing Current.Game: {e}");
+            }
+        }
+
         public static void LoadInMainThread(TempGameData gameData)
         {
             DeepProfiler.Start("Multiplayer LoadInMainThread");
 
             ClearState();
+            DisposeCurrentGameSafe();
             MemoryUtility.ClearAllMapsAndWorld();
 
             LoadPatch.gameToLoad = gameData;
@@ -213,7 +277,9 @@ namespace Multiplayer.Client
                 int id = int.Parse(mapNode["uniqueID"].InnerText);
                 byte[] mapData = ScribeUtil.XmlToByteArray(mapNode);
                 mapDataDict[id] = mapData;
-                mapCmdsDict[id] = new List<ScheduledCommand>(Find.Maps.First(m => m.uniqueID == id).AsyncTime().cmds);
+                var perMapCmds = Find.Maps.First(m => m.uniqueID == id).AsyncTime().cmds;
+                if (perMapCmds.Count > 0)
+                    mapCmdsDict[id] = new List<ScheduledCommand>(perMapCmds);
             }
 
             if (removeCurrentMapId)

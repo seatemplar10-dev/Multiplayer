@@ -187,6 +187,7 @@ namespace Multiplayer.Client
         {
             if (Multiplayer.game == null) return;
             if (!LoadGameMarker.loading) return;
+            if (Factions.IdeoCloner.cloning) return;
 
             RegisterCrossRefs();
         }
@@ -198,15 +199,72 @@ namespace Multiplayer.Client
             foreach (var f in Find.FactionManager.AllFactions)
                 ScribeUtil.sharedCrossRefs.RegisterLoaded(f);
 
-            // todo
-            // Handle ideo mutation. This currently assumes that ideos are static during a game.
-            // Handling this might only be useful for debug tools
-            foreach (var ideo in Find.IdeoManager.IdeosListForReading)
-                foreach (var precept in ideo.PreceptsListForReading)
-                    ScribeUtil.sharedCrossRefs.RegisterLoaded(precept);
+            if (Find.IdeoManager != null)
+            {
+                foreach (var ideo in Find.IdeoManager.IdeosListForReading)
+                {
+                    if (ideo == null) continue;
+                    ScribeUtil.sharedCrossRefs.RegisterLoaded(ideo);
+                    foreach (var precept in ideo.PreceptsListForReading)
+                        if (precept != null && precept.Id >= 0)
+                            ScribeUtil.sharedCrossRefs.RegisterLoaded(precept);
+                }
+            }
 
             foreach (var map in Find.Maps)
                 ScribeUtil.sharedCrossRefs.RegisterLoaded(map);
+        }
+    }
+
+    [HarmonyPatch(typeof(IdeoManager), nameof(IdeoManager.Add))]
+    public static class IdeoManagerAddPatch
+    {
+        static void Postfix(Ideo ideo, bool __result)
+        {
+            if (!__result || ideo == null || Multiplayer.game == null || ScribeUtil.sharedCrossRefs == null) return;
+
+            if (ideo.id >= 0)
+                ScribeUtil.sharedCrossRefs.RegisterLoaded(ideo);
+
+            foreach (var precept in ideo.PreceptsListForReading)
+                if (precept != null && precept.Id >= 0)
+                    ScribeUtil.sharedCrossRefs.RegisterLoaded(precept);
+        }
+    }
+
+    [HarmonyPatch(typeof(IdeoManager), nameof(IdeoManager.Remove))]
+    public static class IdeoManagerRemovePatch
+    {
+        static void Postfix(Ideo ideo, bool __result)
+        {
+            if (!__result || ideo == null || Multiplayer.game == null || ScribeUtil.sharedCrossRefs == null) return;
+
+            ScribeUtil.sharedCrossRefs.Unregister(ideo);
+            foreach (var precept in ideo.PreceptsListForReading)
+                if (precept != null)
+                    ScribeUtil.sharedCrossRefs.Unregister(precept);
+        }
+    }
+
+    [HarmonyPatch(typeof(Ideo), nameof(Ideo.AddPrecept))]
+    public static class IdeoAddPreceptPatch
+    {
+        static void Postfix(Precept precept)
+        {
+            if (precept == null || precept.Id < 0 || Multiplayer.game == null || ScribeUtil.sharedCrossRefs == null) return;
+
+            ScribeUtil.sharedCrossRefs.RegisterLoaded(precept);
+        }
+    }
+
+    [HarmonyPatch(typeof(Ideo), nameof(Ideo.RemovePrecept))]
+    public static class IdeoRemovePreceptPatch
+    {
+        static void Postfix(Precept precept)
+        {
+            if (precept == null || precept.Id < 0 || Multiplayer.game == null || ScribeUtil.sharedCrossRefs == null) return;
+
+            ScribeUtil.sharedCrossRefs.Unregister(precept);
         }
     }
 

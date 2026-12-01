@@ -216,6 +216,8 @@ namespace Multiplayer.Client
         /// <param name="desyncMessage">The error message that explains exactly what desynced.</param>
         private void HandleDesync(ClientSyncOpinion oldOpinion, ClientSyncOpinion newOpinion, string desyncMessage)
         {
+            DeferredStackTracing.TriggerFastBoost("desync");
+
             // Identify which of the two sync infos is local and which is the remote.
             var local = oldOpinion.isLocalClientsOpinion ? oldOpinion : newOpinion;
             var remote = !oldOpinion.isLocalClientsOpinion ? oldOpinion : newOpinion;
@@ -255,11 +257,18 @@ namespace Multiplayer.Client
         /// Adds a random state to the commandRandomStates list
         /// </summary>
         /// <param name="state">The state to add</param>
-        public void TryAddCommandRandomState(ulong state)
+        public void TryAddCommandRandomState(ulong state, ScheduledCommand cmd = null)
         {
             if (!ShouldCollect) return;
             OpinionInBuilding.TryMarkSimulating();
-            OpinionInBuilding.commandRandomStates.Add((uint) (state >> 32));
+            uint randAfter = (uint)(state >> 32);
+            int idx = OpinionInBuilding.commandRandomStates.Count;
+            OpinionInBuilding.commandRandomStates.Add(randAfter);
+            if (cmd != null)
+            {
+                OpinionInBuilding.executedCommands.Add(
+                    $"cmd[{idx}] tick={cmd.ticks} type={cmd.type} map={cmd.mapId} faction={cmd.factionId} player={cmd.playerId} rand={randAfter}");
+            }
         }
 
         /// <summary>
@@ -325,9 +334,10 @@ namespace Multiplayer.Client
         /// <summary>
         /// Logs an item to aid in desync debugging.
         /// </summary>
-        /// <param name="info1">Information to be logged</param>
-        /// <param name="info2">Information to be logged</param>
-        public void TryAddInfoForDesyncLog(string info1, string info2)
+        /// <param name="stableKey">Deterministic key included in the trace hash</param>
+        /// <param name="displayDetail">Additional information to display (optionally hashed)</param>
+        /// <param name="hashDetail">When false, only stableKey is hashed so per-PC detail text cannot diverge the hash</param>
+        public void TryAddInfoForDesyncLog(string stableKey, string displayDetail, bool hashDetail = true)
         {
             if (!ShouldCollect) return;
 
@@ -335,13 +345,16 @@ namespace Multiplayer.Client
 
             if (DropTraceAtCap()) return;
 
-            int hash = Gen.HashCombineInt(info1.GetHashCode(), info2.GetHashCode());
+            int keyHash = GenText.StableStringHash(stableKey ?? string.Empty);
+            int hash = hashDetail
+                ? Gen.HashCombineInt(keyHash, GenText.StableStringHash(displayDetail ?? string.Empty))
+                : keyHash;
 
             OpinionInBuilding.desyncStackTraces.Add(new StackTraceLogItemObj {
                 tick = TickPatch.Timer,
                 hash = hash,
-                info1 = info1,
-                info2 = info2,
+                info1 = stableKey,
+                info2 = displayDetail,
             });
 
             OpinionInBuilding.desyncStackTraceHashes.Add(hash);

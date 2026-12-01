@@ -31,6 +31,7 @@ namespace Multiplayer.Client
             public string name;
             public string id;
             public string path;
+            public string tooltip;
             public int depth;
             public Node parent;
             public List<Node> children = new();
@@ -50,6 +51,7 @@ namespace Multiplayer.Client
         private IConnector connector;
         private Node filesRoot;
         private Node configsRoot;
+        private List<ConfigFileDiff> configDiffs = new();
         public string connectAnywayDisabled;
         public Action connectAnywayCallback;
         private ModFileDict filesForUI;
@@ -75,6 +77,15 @@ namespace Multiplayer.Client
             RefreshConfigNodes();
 
             Log.Message($"Multiplayer: Mod mismatch window open ({DiffString()})");
+            if (configDiffs.Count > 0)
+            {
+                var topKeys = configDiffs
+                    .SelectMany(f => f.KeyDiffs.Select(k => $"{f.ModId}/{f.FileName}: {FormatKeyDiff(k, 80)}"))
+                    .Take(10)
+                    .ToList();
+                if (topKeys.Count > 0)
+                    Log.Message($"Multiplayer: Top mismatched config keys: {string.Join(" | ", topKeys)}");
+            }
         }
 
         private void CheckModLists()
@@ -82,10 +93,10 @@ namespace Multiplayer.Client
             modListDiff = remote.CompareMods(JoinData.activeModsSnapshot);
         }
 
-        private void AddNodesForPath(string path, Node root, NodeStatus status)
+        private Node AddNodesForPath(string path, Node root, NodeStatus status)
         {
-            if (status == NodeStatus.None) return;
-            if (root.paths.Contains(path)) return;
+            if (status == NodeStatus.None) return null;
+            if (root.paths.Contains(path)) return null;
 
             var arr = path.Split(new[]{'/'}, StringSplitOptions.RemoveEmptyEntries);
             var cur = root;
@@ -104,6 +115,8 @@ namespace Multiplayer.Client
 
             if (root.childrenPerStatus != null)
                 root.childrenPerStatus[(int)status]++;
+
+            return cur;
         }
 
         private void RefreshFileNodes()
@@ -151,30 +164,84 @@ namespace Multiplayer.Client
             AddFiles(filesForUI, remote.remoteFiles, NodeStatus.Added);
         }
 
-        private void RefreshConfigNodes()
+        private static string FormatKeyDiff(ConfigKeyDiff diff, int maxValLen)
         {
-            configsRoot = new Node {depth=-1};
-
-            void AddConfigs(List<ModConfig> one, List<ModConfig> two, NodeStatus notInTwo)
+            static string Clip(string v, int max)
             {
-                var oneDict = one.ToDictionaryPermissive(m => m.ModId + "/" + m.FileName, m => m.Contents);
-                var twoDict = two.ToDictionaryPermissive(m => m.ModId + "/" + m.FileName, m => m.Contents);
-
-                foreach (var kv in oneDict){
-                    AddNodesForPath(
-                        kv.Key,
-                        configsRoot,
-                        twoDict.TryGetValue(kv.Key, out var t) ? (t.Equals(kv.Value) ? NodeStatus.None : NodeStatus.Modified) : notInTwo
-                    );
-                }
+                if (v == null) return "<missing>";
+                var single = v.Replace('\r', ' ').Replace('\n', ' ');
+                return single.Length > max ? single.Substring(0, max) + "..." : single;
             }
 
-            var localConfigs = SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList());
-
-            if (remote.hasConfigs)
+            return diff.Kind switch
             {
-                AddConfigs(remote.remoteModConfigs, localConfigs, NodeStatus.Missing);
-                AddConfigs(localConfigs, remote.remoteModConfigs, NodeStatus.Added);
+                ConfigDiffKind.HostOnly => $"{diff.KeyPath}: host=\"{Clip(diff.HostValue, maxValLen)}\" | local=<missing>",
+                ConfigDiffKind.LocalOnly => $"{diff.KeyPath}: host=<missing> | local=\"{Clip(diff.LocalValue, maxValLen)}\"",
+                _ => $"{diff.KeyPath}: host=\"{Clip(diff.HostValue, maxValLen)}\" | local=\"{Clip(diff.LocalValue, maxValLen)}\""
+            };
+        }
+
+        private void RefreshConfigNodes()
+        {
+            configsRoot = new Node { depth = -1 };
+            configDiffs = new List<ConfigFileDiff>();
+
+            if (!remote.hasConfigs) return;
+
+            var localConfigs = SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList());
+            configDiffs = ConfigDiffEngine.DiffConfigSets(
+                remote.remoteModConfigs.Select(c => new ConfigEntry(c.ModId, c.FileName, c.Contents)),
+                localConfigs.Select(c => new ConfigEntry(c.ModId, c.FileName, c.Contents)),
+                SyncConfigs.ignoredConfigsModIds);
+
+            foreach (var fileDiff in configDiffs)
+            {
+                var status = fileDiff.Status switch
+                {
+                    ConfigDiffKind.HostOnly => NodeStatus.Missing,
+                    ConfigDiffKind.LocalOnly => NodeStatus.Added,
+                    _ => NodeStatus.Modified
+                };
+
+                var fileNode = AddNodesForPath(fileDiff.ModId + "/" + fileDiff.FileName, configsRoot, status);
+                if (fileNode != null && fileDiff.Status == ConfigDiffKind.Modified && fileDiff.KeyDiffs.Count > 0)
+                {
+                    const int MaxShownKeys = 50;
+                    int shown = Math.Min(fileDiff.KeyDiffs.Count, MaxShownKeys);
+
+                    // DrawTreeTab iterates via a Stack<Node>, so push children in reverse display order
+                    if (fileDiff.KeyDiffs.Count > MaxShownKeys)
+                    {
+                        fileNode.children.Add(new Node
+                        {
+                            name = $"... and {fileDiff.KeyDiffs.Count - MaxShownKeys} more differing key(s)",
+                            parent = fileNode,
+                            depth = fileNode.depth + 1,
+                            status = NodeStatus.Modified
+                        });
+                    }
+
+                    for (int i = shown - 1; i >= 0; i--)
+                    {
+                        var kd = fileDiff.KeyDiffs[i];
+                        var fullText = FormatKeyDiff(kd, int.MaxValue);
+                        var shortText = FormatKeyDiff(kd, 40);
+                        var childStatus = kd.Kind switch
+                        {
+                            ConfigDiffKind.HostOnly => NodeStatus.Missing,
+                            ConfigDiffKind.LocalOnly => NodeStatus.Added,
+                            _ => NodeStatus.Modified
+                        };
+                        fileNode.children.Add(new Node
+                        {
+                            name = shortText,
+                            parent = fileNode,
+                            depth = fileNode.depth + 1,
+                            status = childStatus,
+                            tooltip = fullText
+                        });
+                    }
+                }
             }
         }
 
@@ -274,6 +341,8 @@ namespace Multiplayer.Client
             str += $"Files match: {!filesRoot.children.Any()}, ";
             str += $"Config sync enabled: {remote.hasConfigs}, ";
             str += $"Configs match: {!configsRoot.children.Any()}";
+            if (configDiffs.Count > 0)
+                str += $", Differing configs ({configDiffs.Count}): [{string.Join(", ", configDiffs.Take(10).Select(d => $"{d.ModId}/{d.FileName} ({d.Status})"))}]";
             return str;
         }
 
@@ -432,6 +501,10 @@ namespace Multiplayer.Client
                         nodeTip += "MpMismatchFileOpenPath".Translate();
 
                         TooltipHandler.TipRegion(labelRect, () => nodeTip, 13624604);
+                    }
+                    else if (n.tooltip != null)
+                    {
+                        TooltipHandler.TipRegion(labelRect, n.tooltip);
                     }
 
                     if (Widgets.ButtonInvisible(labelRect))
