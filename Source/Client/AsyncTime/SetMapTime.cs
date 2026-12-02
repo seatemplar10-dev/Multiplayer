@@ -241,7 +241,8 @@ namespace Multiplayer.Client
 
             tickManager.ticksGameInt = mapComp.mapTicks;
             tickManager.slower = mapComp.slower;
-            tickManager.CurTimeSpeed = mapComp.DesiredTimeSpeed;
+            // FIXES row 593: write curTimeSpeed directly to bypass CurTimeSpeed setter's PlayerCanControl check
+            tickManager.curTimeSpeed = mapComp.DesiredTimeSpeed;
             tickManager.gameStartAbsTick = mapComp.GameStartAbsTick;
 
             return prev;

@@ -102,6 +102,15 @@ static class PawnDespawn_RememberMap
     static void Prefix(Pawn __instance)
     {
         if (Multiplayer.Client == null) return;
+        // FIXES row 592: guard null pawn/map and missing comp (e.g. pawn stripped of comps)
+        if (!LabOff.Row(592))
+        {
+            if (__instance == null || __instance.Map == null) return;
+            var comp = MultiplayerPawnComp.GetOrAdd(__instance);
+            if (comp == null) return;
+            comp.lastMap = __instance.Map.uniqueID;
+            return;
+        }
         __instance.GetComp<MultiplayerPawnComp>().lastMap = __instance.Map.uniqueID;
     }
 }
@@ -112,6 +121,14 @@ static class WorldPawnsRemovePawn_RememberTick
     static void Prefix(Pawn p)
     {
         if (Multiplayer.Client == null) return;
+        if (!LabOff.Row(592))
+        {
+            if (p == null) return;
+            var comp = MultiplayerPawnComp.GetOrAdd(p);
+            if (comp == null) return;
+            comp.worldPawnRemoveTick = Multiplayer.AsyncWorldTime.worldTicks;
+            return;
+        }
         p.GetComp<MultiplayerPawnComp>().worldPawnRemoveTick = Multiplayer.AsyncWorldTime.worldTicks;
     }
 }
@@ -124,7 +141,17 @@ static class PawnSpawn_FixTimestamp
         if (Multiplayer.Client == null) return;
         if (__instance.Map == null) return;
 
-        var comp = __instance.GetComp<MultiplayerPawnComp>();
+        MultiplayerPawnComp comp;
+        if (!LabOff.Row(592))
+        {
+            comp = MultiplayerPawnComp.TryGet(__instance);
+            if (comp == null) return;
+        }
+        else
+        {
+            comp = __instance.GetComp<MultiplayerPawnComp>();
+        }
+
         if (comp.worldPawnRemoveTick != -1)
         {
             TimestampFixer.FixPawn(__instance, null, __instance.Map);
@@ -140,10 +167,23 @@ static class WorldPawnsAddPawn_FixTimestamp
     {
         if (Multiplayer.Client == null) return;
 
-        var lastMap = p.GetComp<MultiplayerPawnComp>().lastMap;
-        if (lastMap != -1)
+        if (!LabOff.Row(592))
         {
-            TimestampFixer.FixPawn(p, Find.Maps.FirstOrDefault(m => m.uniqueID == lastMap), null);
+            var comp = MultiplayerPawnComp.TryGet(p);
+            if (comp == null) return;
+            var lastMap = comp.lastMap;
+            if (lastMap != -1)
+            {
+                TimestampFixer.FixPawn(p, Find.Maps.FirstOrDefault(m => m.uniqueID == lastMap), null);
+                comp.lastMap = -1;
+            }
+            return;
+        }
+
+        var oldLastMap = p.GetComp<MultiplayerPawnComp>().lastMap;
+        if (oldLastMap != -1)
+        {
+            TimestampFixer.FixPawn(p, Find.Maps.FirstOrDefault(m => m.uniqueID == oldLastMap), null);
             p.GetComp<MultiplayerPawnComp>().lastMap = -1;
         }
     }

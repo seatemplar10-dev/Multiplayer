@@ -85,13 +85,19 @@ namespace Multiplayer.Client
     [HarmonyPatch(nameof(BillStack.RemoveIncompletableBills))]
     public static class BillStackRemoveIncompletablePatch
     {
-        static void Prefix(BillStack __instance)
+        [HarmonyPriority(MpPriority.MpFirst)]
+        static bool Prefix(BillStack __instance)
         {
-            if (Multiplayer.game == null) return;
+            if (Multiplayer.game == null) return true;
+            // FIXES row 589: UI probes (e.g. Achtung / float menu WorkGiver_DoBill.JobOnThing) must not delete bills
+            // or unregister shared cross-refs on one client only.
+            if (Multiplayer.InInterface && !LabOff.Row(589)) return false;
 
             foreach (var bill in __instance.bills)
                 if (!bill.CompletableEver)
                     ScribeUtil.sharedCrossRefs.Unregister(bill);
+
+            return true;
         }
     }
 

@@ -89,7 +89,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         TimeSpeed timeSpeed = Find.TickManager.CurTimeSpeed;
         Scribe_Values.Look(ref timeSpeed, "timeSpeed");
         if (Scribe.mode == LoadSaveMode.LoadingVars)
-            Find.TickManager.CurTimeSpeed = timeSpeed;
+            Find.TickManager.curTimeSpeed = timeSpeed; // FIXES row 593: bypass CurTimeSpeed setter's PlayerCanControl check
 
         if (Scribe.mode == LoadSaveMode.LoadingVars)
             Multiplayer.game.worldComp = new MultiplayerWorldComp(world);
@@ -148,7 +148,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
     public void PreContext()
     {
         WorldTickGuard.ResetIfLeaked(worldTicks);   // 1.7 lab, FIXES row 252: first, before anything reads the time
-        Find.TickManager.CurTimeSpeed = DesiredTimeSpeed;
+        Find.TickManager.curTimeSpeed = DesiredTimeSpeed; // FIXES row 593: bypass CurTimeSpeed setter's PlayerCanControl check
         Rand.PushState();
         Rand.StateCompressed = randState;
 

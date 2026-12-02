@@ -139,6 +139,57 @@ public static class SettingsStoreHash
         return lines.ToArray();
     }
 
+    // FIXES row 594: forward config overlay for sessions with SyncConfigs.Applicable (temp host configs).
+    // Keys are canonical relative store paths; missing/empty actualPath drops the line without falling back to local Config/.
+    public static string[] ComputeLines(
+        string root,
+        ICollection<string> ignoredFolders,
+        ICollection<string> activeFolders,
+        IReadOnlyDictionary<string, string> folderToModId,
+        IReadOnlyDictionary<string, string> overlay)
+    {
+        if (overlay == null || overlay.Count == 0)
+            return ComputeLines(root, ignoredFolders, activeFolders, folderToModId);
+
+        // Case-insensitive lookup for Windows NTFS local scan matching; preserves canonical key casing for overlay-only entries.
+        var overlayLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in overlay)
+        {
+            if (!string.IsNullOrEmpty(kv.Key))
+                overlayLookup[kv.Key] = kv.Value;
+        }
+
+        var consumed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var rel in ListStoreFiles(root, ignoredFolders, activeFolders))
+        {
+            if (overlayLookup.TryGetValue(rel, out var actualPath))
+            {
+                consumed.Add(rel);
+                if (!string.IsNullOrEmpty(actualPath) && File.Exists(actualPath))
+                    entries[rel] = HashFile(actualPath, ResolveModId(rel, folderToModId));
+            }
+            else
+            {
+                entries[rel] = HashFile(Path.Combine(root, rel), ResolveModId(rel, folderToModId));
+            }
+        }
+
+        foreach (var kv in overlayLookup)
+        {
+            if (consumed.Contains(kv.Key))
+                continue;
+            if (!string.IsNullOrEmpty(kv.Value) && File.Exists(kv.Value))
+                entries[kv.Key] = HashFile(kv.Value, ResolveModId(kv.Key, folderToModId));
+        }
+
+        return entries
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => kv.Key + "\t" + kv.Value)
+            .ToArray();
+    }
+
     public static string HashFile(string path) =>
         HashFile(path, ResolveModId(path));
 

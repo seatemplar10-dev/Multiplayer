@@ -315,4 +315,219 @@ public class SettingsStoreHashTest
                 ConfigDiffEngine.IgnoredXPathsByMod.Remove(SettingsStoreHash.HugsLibModId);
         }
     }
+
+    // FIXES row 594: forward config overlay unit tests.
+    [Test]
+    public void Overlay_ReplacesLocalFile_AndMatchesHostWithIdenticalContent()
+    {
+        const string workshopFolder = "2890901044";
+        const string packageId = "test.row594.mod";
+        const string rel = "Config/Mod_2890901044_Controller.xml";
+        const string hostXml = "<SettingsBlock><ModSettings><damageMult>2.5</damageMult></ModSettings></SettingsBlock>";
+        const string staleLocalXml = "<SettingsBlock><ModSettings><damageMult>1.0</damageMult></ModSettings></SettingsBlock>";
+        const string tempHostXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!-- temp copy -->\r\n<SettingsBlock>\r\n  <ModSettings>\r\n    <damageMult>2.5</damageMult>\r\n  </ModSettings>\r\n</SettingsBlock>";
+
+        var folderToModId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [workshopFolder] = packageId
+        };
+
+        var hostRoot = MakeRoot((rel, hostXml));
+        var localRoot = MakeRoot((rel, staleLocalXml));
+        var tempDir = MakeRoot(("Mod_test.row594.mod_Controller.xml", tempHostXml));
+        var tempPath = Path.Combine(tempDir, "Mod_test.row594.mod_Controller.xml");
+
+        var overlay = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [rel] = tempPath
+        };
+
+        var hostLines = SettingsStoreHash.ComputeLines(hostRoot, [], [workshopFolder], folderToModId);
+        var joinerLines = SettingsStoreHash.ComputeLines(localRoot, [], [workshopFolder], folderToModId, overlay);
+
+        SettingsStoreHash.Diff(hostLines, joinerLines).Should().BeEmpty();
+        joinerLines.Should().Equal(hostLines);
+    }
+
+    [Test]
+    public void Overlay_MissingOrEmptyPath_DropsLineWithoutLocalFallback()
+    {
+        var localRoot = MakeRoot(
+            ("Config/Mod_111_A.xml", "stale-a"),
+            ("Config/Mod_222_B.xml", "stale-b"),
+            ("Config/Mod_333_C.xml", "keep-c"),
+            ("Config/Mod_444_D.xml", "stale-d"));
+
+        var overlay = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Config/Mod_111_A.xml"] = Path.Combine(localRoot, "nonexistent_temp.xml"),
+            ["Config/Mod_222_B.xml"] = "",
+            ["Config/Mod_444_D.xml"] = null!
+        };
+
+        var lines = SettingsStoreHash.ComputeLines(localRoot, [], ["111", "222", "333", "444"], null!, overlay);
+
+        lines.Should().Equal("Config/Mod_333_C.xml\t" + SettingsStoreHash.HashFile(Path.Combine(localRoot, "Config/Mod_333_C.xml"), "333"));
+    }
+
+    [Test]
+    public void Overlay_ScannedKeyOutsideOverlay_KeepsLocalFile()
+    {
+        var localRoot = MakeRoot(
+            ("Config/Mod_111_A.xml", "local-a"),
+            ("Config/Mod_222_B.xml", "local-b"),
+            ("HugsLib/ModSettings.xml", "local-hugs"));
+        var tempDir = MakeRoot(("Mod_author.a_A.xml", "overlay-a"));
+        var tempPath = Path.Combine(tempDir, "Mod_author.a_A.xml");
+
+        var overlay = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Config/Mod_111_A.xml"] = tempPath
+        };
+
+        var lines = SettingsStoreHash.ComputeLines(localRoot, [], ["111", "222"], null!, overlay);
+
+        lines.Should().Equal(
+            "Config/Mod_111_A.xml\t" + SettingsStoreHash.HashFile(tempPath, "111"),
+            "Config/Mod_222_B.xml\t" + SettingsStoreHash.HashFile(Path.Combine(localRoot, "Config/Mod_222_B.xml"), "222"),
+            "HugsLib/ModSettings.xml\t" + SettingsStoreHash.HashFile(Path.Combine(localRoot, "HugsLib/ModSettings.xml"), SettingsStoreHash.HugsLibModId));
+    }
+
+    [Test]
+    public void Overlay_OnlyKeyAbsentFromLocal_IsAddedAndSortedOrdinal()
+    {
+        var localRoot = MakeRoot(
+            ("Config/Mod_200_Mid.xml", "mid"),
+            ("HugsLib/ModSettings.xml", "hugs"));
+        var tempDir = MakeRoot(
+            ("temp_first.xml", "first"),
+            ("temp_last.xml", "last"));
+
+        var tempFirst = Path.Combine(tempDir, "temp_first.xml");
+        var tempLast = Path.Combine(tempDir, "temp_last.xml");
+        var overlay = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Config/Mod_300_Last.xml"] = tempLast,
+            ["Config/Mod_100_First.xml"] = tempFirst,
+            ["Config/Mod_050_Missing.xml"] = Path.Combine(tempDir, "does_not_exist.xml")
+        };
+
+        var lines = SettingsStoreHash.ComputeLines(localRoot, [], ["200"], null!, overlay);
+
+        lines.Select(l => l.Split('\t')[0]).Should().Equal(
+            "Config/Mod_100_First.xml",
+            "Config/Mod_200_Mid.xml",
+            "Config/Mod_300_Last.xml",
+            "HugsLib/ModSettings.xml");
+        lines[0].Should().Be("Config/Mod_100_First.xml\t" + SettingsStoreHash.HashFile(tempFirst, "100"));
+        lines[2].Should().Be("Config/Mod_300_Last.xml\t" + SettingsStoreHash.HashFile(tempLast, "300"));
+    }
+
+    [Test]
+    public void Overlay_PrefixSimilarKeys_DoNotCrossMatchAndResolveDistinctModIds()
+    {
+        const string modIdBar = "test.row594.foobar";
+        const string modIdAddon = "test.row594.foobar_addon";
+        const string relBar = "Config/Mod_foo.bar_Settings.xml";
+        const string relAddon = "Config/Mod_foo.bar_addon_Settings.xml";
+
+        var folderToModId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["foo.bar"] = modIdBar,
+            ["foo.bar_addon"] = modIdAddon
+        };
+
+        ConfigDiffEngine.IgnoredXPathsByMod[modIdBar] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "barOnlyUi" };
+        ConfigDiffEngine.IgnoredXPathsByMod[modIdAddon] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "addonOnlyUi" };
+
+        try
+        {
+            var localRoot = MakeRoot(
+                (relBar, "<SettingsBlock><ModSettings><barOnlyUi>local</barOnlyUi><v>1</v></ModSettings></SettingsBlock>"),
+                (relAddon, "<SettingsBlock><ModSettings><addonOnlyUi>local</addonOnlyUi><barOnlyUi>same</barOnlyUi><v>2</v></ModSettings></SettingsBlock>"));
+
+            var hostRoot = MakeRoot(
+                (relBar, "<SettingsBlock><ModSettings><barOnlyUi>host</barOnlyUi><v>10</v></ModSettings></SettingsBlock>"),
+                (relAddon, "<SettingsBlock><ModSettings><addonOnlyUi>host</addonOnlyUi><barOnlyUi>same</barOnlyUi><v>20</v></ModSettings></SettingsBlock>"));
+
+            var tempDir = MakeRoot(
+                ("temp_1.xml", "<SettingsBlock><ModSettings><barOnlyUi>temp</barOnlyUi><v>10</v></ModSettings></SettingsBlock>"),
+                ("temp_2.xml", "<SettingsBlock><ModSettings><addonOnlyUi>temp</addonOnlyUi><barOnlyUi>same</barOnlyUi><v>20</v></ModSettings></SettingsBlock>"),
+                ("temp_2_bad.xml", "<SettingsBlock><ModSettings><addonOnlyUi>temp</addonOnlyUi><barOnlyUi>different</barOnlyUi><v>20</v></ModSettings></SettingsBlock>"));
+
+            var tempBar = Path.Combine(tempDir, "temp_1.xml");
+            var tempAddon = Path.Combine(tempDir, "temp_2.xml");
+            var tempAddonBad = Path.Combine(tempDir, "temp_2_bad.xml");
+
+            // Overlaying only foo.bar must not cross-match foo.bar_addon
+            var barOnlyLines = SettingsStoreHash.ComputeLines(
+                localRoot, [], ["foo.bar", "foo.bar_addon"], folderToModId,
+                new Dictionary<string, string> { [relBar] = tempBar });
+            barOnlyLines.Should().Equal(
+                relBar + "\t" + SettingsStoreHash.HashFile(tempBar, modIdBar),
+                relAddon + "\t" + SettingsStoreHash.HashFile(Path.Combine(localRoot, relAddon), modIdAddon));
+
+            // Overlaying both resolves each mod's distinct IgnoredXPaths from canonical rel (not temp filename)
+            var hostLines = SettingsStoreHash.ComputeLines(hostRoot, [], ["foo.bar", "foo.bar_addon"], folderToModId);
+            var bothLines = SettingsStoreHash.ComputeLines(
+                localRoot, [], ["foo.bar", "foo.bar_addon"], folderToModId,
+                new Dictionary<string, string> { [relBar] = tempBar, [relAddon] = tempAddon });
+            SettingsStoreHash.Diff(hostLines, bothLines).Should().BeEmpty();
+
+            // barOnlyUi is NOT ignored for foo.bar_addon, proving distinct modId resolution
+            var addonMismatch = SettingsStoreHash.ComputeLines(
+                localRoot, [], ["foo.bar", "foo.bar_addon"], folderToModId,
+                new Dictionary<string, string> { [relBar] = tempBar, [relAddon] = tempAddonBad });
+            SettingsStoreHash.Diff(hostLines, addonMismatch).Should().Equal(relAddon);
+        }
+        finally
+        {
+            ConfigDiffEngine.IgnoredXPathsByMod.Remove(modIdBar);
+            ConfigDiffEngine.IgnoredXPathsByMod.Remove(modIdAddon);
+        }
+    }
+
+    [Test]
+    public void Overlay_NullOrEmpty_MatchesExistingOverloadByteForByte()
+    {
+        var root = MakeRoot(Base);
+        var folderToModId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["111"] = "author.rjw",
+            ["222"] = "author.other"
+        };
+
+        var expected = SettingsStoreHash.ComputeLines(root, ["999"], ["111", "222", "999"], folderToModId);
+        var withNull = SettingsStoreHash.ComputeLines(root, ["999"], ["111", "222", "999"], folderToModId, null!);
+        var withEmpty = SettingsStoreHash.ComputeLines(root, ["999"], ["111", "222", "999"], folderToModId, new Dictionary<string, string>());
+
+        withNull.Should().Equal(expected);
+        withEmpty.Should().Equal(expected);
+        SettingsStoreHash.Pack(withNull).Should().Be(SettingsStoreHash.Pack(expected));
+        SettingsStoreHash.Pack(withEmpty).Should().Be(SettingsStoreHash.Pack(expected));
+    }
+
+    [Test]
+    public void Overlay_CaseInsensitiveMatch_ReplacesOrDropsWithoutDuplicateLine()
+    {
+        var localRoot = MakeRoot(("Config/mod_123_Foo.xml", "stale-local"));
+        var tempDir = MakeRoot(("Mod_author.foo_Foo.xml", "host-overlay"));
+        var tempPath = Path.Combine(tempDir, "Mod_author.foo_Foo.xml");
+
+        // Caller dictionary intentionally uses Ordinal comparer; ComputeLines must still match case-insensitively.
+        var replaceOverlay = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Config/Mod_123_Foo.xml"] = tempPath
+        };
+        var replaced = SettingsStoreHash.ComputeLines(localRoot, [], ["123"], null!, replaceOverlay);
+        replaced.Should().HaveCount(1);
+        replaced[0].Should().Be("Config/mod_123_Foo.xml\t" + SettingsStoreHash.HashFile(tempPath, "123"));
+
+        var dropOverlay = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Config/Mod_123_Foo.xml"] = Path.Combine(tempDir, "missing.xml")
+        };
+        var dropped = SettingsStoreHash.ComputeLines(localRoot, [], ["123"], null!, dropOverlay);
+        dropped.Should().BeEmpty();
+    }
 }

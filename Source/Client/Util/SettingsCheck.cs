@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using HarmonyLib;
 using Multiplayer.API;
@@ -91,8 +92,52 @@ public static class SettingsCheck
         return map;
     }
 
-    public static string[] LocalLines() =>
-        SettingsStoreHash.ComputeLines(GenFilePaths.SaveDataFolderPath, IgnoredFolders(), ActiveFolders(), ActiveFolderToModId());
+    static IReadOnlyDictionary<string, string> BuildApplicableOverlay()
+    {
+        var overlay = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var modInstance in LoadedModManager.ModHandles)
+        {
+            var mod = modInstance?.Content;
+            if (mod == null || string.IsNullOrEmpty(mod.FolderName))
+                continue;
+
+            var id = mod.ModMetaData?.PackageIdNonUnique ?? mod.PackageIdPlayerFacing;
+            if (!string.IsNullOrEmpty(id) && SyncConfigs.ignoredConfigsModIds.Contains(id, StringComparer.OrdinalIgnoreCase))
+                continue;
+
+            var instanceName = modInstance.GetType().Name;
+            var actualPath = LoadedModManager.GetSettingsFilename(mod.FolderName, instanceName);
+
+            // Skip only when settings were never materialized AND no overridden file exists (catches lazy GetSettings<T>()
+            // while still dropping stale local Config/ files when modSettings != null and temp file is absent).
+            if (modInstance.modSettings == null && !File.Exists(actualPath))
+                continue;
+
+            overlay["Config/" + GenText.SanitizeFilename($"Mod_{mod.FolderName}_{instanceName}.xml")] = actualPath;
+        }
+
+        // When HugsLib is not overridden it falls back to local HugsLib/ModSettings.xml, so omitting it keeps local.
+        if (HugsLib_OverrideConfigsPatch.HugsLibConfigIsOverriden)
+            overlay["HugsLib/ModSettings.xml"] = HugsLib_OverrideConfigsPatch.HugsLibConfigOverridePath;
+
+        if (SyncConfigs.MsfLoaded)
+            overlay["Config/" + GenText.SanitizeFilename(SyncConfigs.MsfSettingsFile + ".xml")] = Msf_OverrideConfigsPatch.CurrentPath();
+
+        return overlay;
+    }
+
+    public static string[] LocalLines()
+    {
+        var ignored = IgnoredFolders();
+        var active = ActiveFolders();
+        var folderToModId = ActiveFolderToModId();
+        if (!SyncConfigs.Applicable)
+            return SettingsStoreHash.ComputeLines(GenFilePaths.SaveDataFolderPath, ignored, active, folderToModId);
+
+        // FIXES row 594: hash the effective temp/overridden config paths when SyncConfigs.Applicable is active.
+        return SettingsStoreHash.ComputeLines(GenFilePaths.SaveDataFolderPath, ignored, active, folderToModId, BuildApplicableOverlay());
+    }
 
     // Once per process, at startup.
     public static void LogStart()
