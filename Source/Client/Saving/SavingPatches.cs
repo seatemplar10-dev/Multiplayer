@@ -65,6 +65,7 @@ namespace Multiplayer.Client.Saving
     {
         static void Prefix()
         {
+            MpLifecycleEvents.RaiseBeforeClearAllMapsAndWorld();
             if (Current.Game != null && UnityData.IsInMainThread)
                 SaveLoad.DisposeCurrentGameSafe();
         }
@@ -72,8 +73,12 @@ namespace Multiplayer.Client.Saving
         static void Postfix()
         {
             CacheAverageTileTemperature.Clear();
+            // A18: Unconditionally clear wastepack static queues on every clear/reload (fixes join desync, F2/F3).
+            CompDissolutionEffect_Goodwill.pendingGoodwillEvents?.Clear();
+            CompDissolutionEffect_Pollution.pendingWorldEvents?.Clear();
             Multiplayer.game?.OnDestroy();
             Multiplayer.game = null;
+            MpLifecycleEvents.RaiseAfterClearAllMapsAndWorld();
         }
     }
 

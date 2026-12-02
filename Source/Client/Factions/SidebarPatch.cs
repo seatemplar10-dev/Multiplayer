@@ -11,7 +11,7 @@ static class UIRootPrefix
     static void Postfix()
     {
         if (Multiplayer.Client != null && Multiplayer.RealPlayerFaction != null && Find.FactionManager != null)
-            Find.FactionManager.ofPlayer = Multiplayer.RealPlayerFaction;
+            FactionContext.Set(Multiplayer.RealPlayerFaction);
 
         Layouter.BeginFrame();
 

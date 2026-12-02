@@ -230,16 +230,65 @@ namespace Multiplayer.Client.Patches
 
     // TODO: Check what this actually does and whether it’s still necessary
     // Stop the landing co message from showing every game tick
+    // Fold 1 (FIXES row 293, M1): cache WorldComponent_GravshipController in an immutable single-ref record per World.
     [HarmonyPatch(typeof(TickManager), nameof(TickManager.PlayerCanControl), MethodType.Getter)]
     public static class PatchTickmanagerPlayerCanControlGetter
     {
+        private sealed class GravshipCache(
+            World world,
+            List<WorldComponent> list,
+            int count,
+            int index,
+            WorldComponent_GravshipController controller)
+        {
+            public readonly World World = world;
+            public readonly List<WorldComponent> List = list;
+            public readonly int Count = count;
+            public readonly int Index = index;
+            public readonly WorldComponent_GravshipController Controller = controller;
+        }
+
         private static bool shownLandingMessage = false;
+        private static GravshipCache cache;
+
+        private static WorldComponent_GravshipController GetCachedGravshipController()
+        {
+            // M1: read Find.World.components directly without swallowing null World (matches SWC TpsMpControl & World.GetComponent).
+            World world = Find.World;
+            List<WorldComponent> list = world.components;
+            var c = cache;
+            if (c != null
+                && ReferenceEquals(world, c.World)
+                && ReferenceEquals(list, c.List)
+                && list.Count == c.Count
+                && (c.Controller == null || (c.Index >= 0 && c.Index < list.Count && ReferenceEquals(list[c.Index], c.Controller))))
+            {
+                return c.Controller;
+            }
+
+            WorldComponent_GravshipController found = null;
+            int foundIndex = -1;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] is WorldComponent_GravshipController g)
+                {
+                    found = g;
+                    foundIndex = i;
+                    break;
+                }
+            }
+
+            cache = new GravshipCache(world, list, list.Count, foundIndex, found);
+            return found;
+        }
 
         static bool Prefix(ref AcceptanceReport __result)
         {
             if (Multiplayer.Client == null) return true;
 
-            WorldComponent_GravshipController gravshipController = Find.GravshipController;
+            WorldComponent_GravshipController gravshipController = LabOff.Row(293)
+                ? Find.GravshipController
+                : GetCachedGravshipController();
             if (gravshipController != null && gravshipController.LandingAreaConfirmationInProgress)
             {
                 __result = shownLandingMessage ? false : "MessageConfirmLandingAreaFirst".Translate();
@@ -253,6 +302,12 @@ namespace Multiplayer.Client.Patches
         }
 
         // Call this when the landing session ends (e.g., in your session cleanup)
-        public static void ResetLandingMessageFlag() => shownLandingMessage = false;
+        public static void ResetLandingMessageFlag()
+        {
+            shownLandingMessage = false;
+            cache = null;
+        }
+
+        public static void ClearCache() => cache = null;
     }
 }

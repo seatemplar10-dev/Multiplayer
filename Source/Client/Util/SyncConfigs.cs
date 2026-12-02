@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Multiplayer.Client.Patches;
+using Multiplayer.Common;
 using Verse;
 
 namespace Multiplayer.Client.Util;
@@ -13,7 +14,7 @@ namespace Multiplayer.Client.Util;
 /// Responsible for saving a server's config files and retrieving them later.
 public static class SyncConfigs
 {
-    private static readonly string TempConfigsPath = GenFilePaths.FolderUnderSaveData("MultiplayerTempConfigs");
+    internal static readonly string TempConfigsPath = GenFilePaths.FolderUnderSaveData("MultiplayerTempConfigs");
     internal const string RestartConfigsVariable = "MultiplayerRestartConfigs";
 
     public static bool Applicable { private set; get; }
@@ -63,6 +64,57 @@ public static class SyncConfigs
 
     public const string HugsLibId = "unlimitedhugs.hugslib";
     public const string HugsLibSettingsFile = "ModSettings";
+    public const string MsfSettingsFile = MsfPathPolicy.MsfSettingsFile;
+
+    public static string MsfLocalPath =>
+        Path.Combine(GenFilePaths.ConfigFolderPath, GenText.SanitizeFilename(MsfSettingsFile + ".xml"));
+
+    internal static List<Type> FindAllMsfModTypes()
+    {
+        var found = new List<Type>();
+        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            try
+            {
+                var t = asm.GetType("ModSettingsFramework.ModSettingsFrameworkMod", throwOnError: false);
+                if (t != null && !found.Contains(t))
+                    found.Add(t);
+            }
+            catch (Exception) { }
+        }
+        return found;
+    }
+
+    public static bool MsfLoaded => FindAllMsfModTypes().Count > 0;
+
+    public static string ResolveMsfOwnerModId()
+    {
+        var msfTypes = FindAllMsfModTypes();
+        if (msfTypes.Count == 0) return null;
+
+        var running = LoadedModManager.RunningModsListForReading;
+        string assemblyOwner = null;
+        for (int i = 0; i < msfTypes.Count && assemblyOwner == null; i++)
+        {
+            var asm = msfTypes[i].Assembly;
+            var pack = running.FirstOrDefault(m => m.assemblies.loadedAssemblies.Contains(asm));
+            var id = pack?.ModMetaData?.PackageIdNonUnique;
+            if (!string.IsNullOrEmpty(id))
+                assemblyOwner = id;
+        }
+
+        return MsfPathPolicy.ResolveOwnerModId(
+            running.Select(m => m.ModMetaData?.PackageIdNonUnique),
+            assemblyOwner,
+            ignoredConfigsModIds);
+    }
+
+    public static string GetLocalMsfText()
+    {
+        if (!MsfLoaded) return null;
+        var path = Msf_OverrideConfigsPatch.CurrentPath();
+        return File.Exists(path) ? File.ReadAllText(path) : null;
+    }
 
     public static List<ModConfig> GetSyncableConfigContents(List<string> modIds)
     {
@@ -100,6 +152,31 @@ public static class SyncConfigs
 
             if (File.Exists(hugsConfig))
                 list.Add(GetConfigCatchError(hugsConfig, HugsLibId, HugsLibSettingsFile));
+        }
+
+        // Fold 5a (rows 294 & 449, M4): ModSettingsFramework settings (Config/ModSettingsFrameworkMod_Settings.xml)
+        if (MsfLoaded && !LabOff.Row(294))
+        {
+            var msfOwner = ResolveMsfOwnerModId();
+            var matchedOwner = string.IsNullOrEmpty(msfOwner)
+                ? null
+                : modIds.FirstOrDefault(id => id.EqualsIgnoreCase(msfOwner));
+            if (matchedOwner != null)
+            {
+                var msfPath = Msf_OverrideConfigsPatch.CurrentPath();
+                if (!LabOff.Row(449)
+                    && !Msf_OverrideConfigsPatch.lateWarned
+                    && !Msf_OverrideConfigsPatch.readSeen
+                    && Msf_OverrideConfigsPatch.MsfSettingsLoaded()
+                    && Applicable)
+                {
+                    Msf_OverrideConfigsPatch.lateWarned = true;
+                    Log.Warning($"[Multiplayer] row 449: MSF already read its LOCAL file {MsfLocalPath} before the host configs were applied; comparing that file (MP temp copy {Msf_OverrideConfigsPatch.GetTempPath()} was NOT read).");
+                }
+
+                if (File.Exists(msfPath))
+                    list.Add(GetConfigCatchError(msfPath, matchedOwner, MsfSettingsFile));
+            }
         }
 
         return list;
@@ -169,5 +246,150 @@ static class HugsLib_OverrideConfigsPatch
         if (__instance.GetType().Name != "ModSettingsManager") return;
         if (!HugsLibConfigIsOverriden) return;
         __instance.SetPropertyOrField("OverrideFilePath", HugsLibConfigOverridePath);
+    }
+}
+
+// Fold 5a (rows 294 & 449, M4): Redirect ModSettingsFrameworkMod.GetSettingsFilename() to MP's temp copy
+// when SyncConfigs.Applicable is true, patching EVERY loaded copy of ModSettingsFrameworkMod (VEF + ReGrowth).
+[EarlyPatch]
+[HarmonyPatch]
+internal static class Msf_OverrideConfigsPatch
+{
+    internal static List<Type> msfTypes = new();
+    internal static bool inRead;
+    internal static bool readSeen;
+    internal static string readPath;
+    internal static bool lateWarned;
+
+    static bool Prepare()
+    {
+        msfTypes = SyncConfigs.FindAllMsfModTypes();
+        if (msfTypes.Count == 0) return false;
+
+        int patchable = msfTypes.Count(t => AccessTools.Method(t, "GetSettingsFilename", Type.EmptyTypes) != null);
+        Log.Message($"[Multiplayer] Fold 5a MSF early hook (rows 294/449): found {msfTypes.Count} loaded ModSettingsFrameworkMod copy/copies ({patchable} patchable, Applicable={SyncConfigs.Applicable})");
+        return patchable > 0;
+    }
+
+    static IEnumerable<MethodBase> TargetMethods()
+    {
+        foreach (var t in msfTypes)
+        {
+            var m = AccessTools.Method(t, "GetSettingsFilename", Type.EmptyTypes);
+            if (m != null)
+                yield return m;
+            else
+                Log.Error($"[Multiplayer] Fold 5a MSF: GetSettingsFilename() not found on {t.AssemblyQualifiedName}");
+        }
+    }
+
+    static void Postfix(ref string __result)
+    {
+        try
+        {
+            if (SyncConfigs.Applicable && !LabOff.Row(294))
+            {
+                __result = MsfPathPolicy.ResolveReadPath(
+                    applicable: true,
+                    labOff294: false,
+                    tempPath: GetTempPath(),
+                    localPath: __result);
+            }
+
+            if (inRead)
+            {
+                readPath = __result;
+                Log.Message($"[Multiplayer] row 449: MSF reads its settings from {__result} (exists: {File.Exists(__result)})");
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Error($"[Multiplayer] MSF GetSettingsFilename postfix failed: {e}");
+        }
+    }
+
+    public static string GetTempPath()
+    {
+        var ownerId = SyncConfigs.ResolveMsfOwnerModId() ?? MsfPathPolicy.FallbackOwnerModId;
+        var primary = SyncConfigs.GetConfigPath(ownerId, SyncConfigs.MsfSettingsFile);
+        if (File.Exists(primary))
+            return primary;
+
+        if (Directory.Exists(SyncConfigs.TempConfigsPath))
+        {
+            try
+            {
+                var matches = Directory.GetFiles(SyncConfigs.TempConfigsPath, $"Mod_*_{SyncConfigs.MsfSettingsFile}.xml");
+                if (matches.Length == 1)
+                    return matches[0];
+            }
+            catch (Exception) { }
+        }
+
+        return primary;
+    }
+
+    public static bool MsfSettingsLoaded()
+    {
+        var types = msfTypes.Count > 0 ? msfTypes : SyncConfigs.FindAllMsfModTypes();
+        for (int i = 0; i < types.Count; i++)
+        {
+            try
+            {
+                var f = AccessTools.Field(types[i], "settings");
+                if (f != null && f.GetValue(null) != null)
+                    return true;
+            }
+            catch (Exception) { }
+        }
+        return false;
+    }
+
+    public static string CurrentPath()
+    {
+        bool labOff294 = LabOff.Row(294);
+        bool labOff449 = !labOff294 && LabOff.Row(449);
+        return MsfPathPolicy.ResolveComparePath(
+            applicable: SyncConfigs.Applicable,
+            readSeen: readSeen,
+            readPath: readPath,
+            msfSettingsLoaded: MsfSettingsLoaded(),
+            labOff294: labOff294,
+            labOff449: labOff449,
+            tempPath: GetTempPath(),
+            localPath: SyncConfigs.MsfLocalPath);
+    }
+}
+
+// Companion [EarlyPatch] tracking ReadModSettings across ALL loaded ModSettingsFrameworkMod copies (row 449).
+[EarlyPatch]
+[HarmonyPatch]
+internal static class Msf_ReadModSettingsTrackerPatch
+{
+    static bool Prepare()
+    {
+        if (Msf_OverrideConfigsPatch.msfTypes.Count == 0)
+            Msf_OverrideConfigsPatch.msfTypes = SyncConfigs.FindAllMsfModTypes();
+        return Msf_OverrideConfigsPatch.msfTypes.Any(t => AccessTools.Method(t, "ReadModSettings", Type.EmptyTypes) != null);
+    }
+
+    static IEnumerable<MethodBase> TargetMethods()
+    {
+        foreach (var t in Msf_OverrideConfigsPatch.msfTypes)
+        {
+            var m = AccessTools.Method(t, "ReadModSettings", Type.EmptyTypes);
+            if (m != null)
+                yield return m;
+            else
+                Log.Error($"[Multiplayer] Fold 5a MSF: ReadModSettings() not found on {t.AssemblyQualifiedName}");
+        }
+    }
+
+    static void Prefix() => Msf_OverrideConfigsPatch.inRead = true;
+
+    static void Finalizer()
+    {
+        Msf_OverrideConfigsPatch.inRead = false;
+        Msf_OverrideConfigsPatch.readSeen = true;
     }
 }

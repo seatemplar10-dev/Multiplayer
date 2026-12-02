@@ -142,6 +142,7 @@ namespace Multiplayer.Client
 
             Find.MainTabsRoot?.EscapeCurrentTab();
             Find.ColonistBar?.MarkColonistsDirty();
+            MpLifecycleEvents.RaiseFactionContextChanged(newFaction);
         }
     }
 }

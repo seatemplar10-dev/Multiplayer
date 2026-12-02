@@ -52,6 +52,9 @@ public static class ConfigDiffEngine
         "gizmoPos",
         "panelPos",
         "panelSize",
+        "AboutFileLastWriteTimeUtcTicks",
+        "lastSeenVersion",
+        "lastSeenUpdateNoticeVersion",
     };
 
     public static readonly Dictionary<string, HashSet<string>> IgnoredXPathsByMod = new(StringComparer.OrdinalIgnoreCase);

@@ -18,6 +18,7 @@ namespace Multiplayer.Client
 
             stack.Push(Find.FactionManager.OfPlayer);
             Set(newFaction);
+            MpLifecycleEvents.RaiseFactionContextChanged(newFaction);
 
             return newFaction;
         }
@@ -26,13 +27,25 @@ namespace Multiplayer.Client
         {
             Faction f = stack.Pop();
             if (f != null)
+            {
                 Set(f);
+                MpLifecycleEvents.RaiseFactionContextChanged(f);
+            }
             return f;
         }
 
         public static void Set(Faction newFaction)
         {
-            Find.FactionManager.ofPlayer = newFaction;
+            var fm = Find.FactionManager;
+            if (fm == null) return;
+            fm.ofPlayer = newFaction;
+            // A13: Swap per-faction GoodwillSituationManager ONLY here (both Push and Pop call Set).
+            if (newFaction != null
+                && Multiplayer.WorldComp?.factionData.TryGetValue(newFaction.loadID, out var data) == true)
+            {
+                data.goodwillSituationManager ??= new GoodwillSituationManager();
+                fm.goodwillSituationManager = data.goodwillSituationManager;
+            }
         }
 
         public static void Clear()

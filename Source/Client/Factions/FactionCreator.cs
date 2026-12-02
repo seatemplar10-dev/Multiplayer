@@ -49,6 +49,23 @@ public static class FactionCreator
         LongEventHandler.QueueLongEvent(() =>
         {
             var scenario = creationData.scenarioDef?.scenario ?? Current.Game.Scenario;
+            // Fold 2 (FIXES row 258, Guard 41, M2): if a join point cleared pawnStore after the pawn page,
+            // abort cleanly on every PC before pushing faction or mutating world state.
+            if (creationData.generateMap && (!pawnStore.TryGetValue(playerId, out var storedPawns) || storedPawns.Count == 0))
+            {
+                int wanted = scenario?.AllParts
+                    .OfType<ScenPart_ConfigPage_ConfigureStartingPawnsBase>()
+                    .FirstOrDefault()?.TotalPawnCount ?? 0;
+                if (wanted > 0 && !LabOff.Row(258))
+                {
+                    MpLog.Warn($"Multiplayer: Settle join point guard 41 (FIXES row 258): player {playerId}'s new faction is not created: a join point after the pawn page dropped its {wanted} starting pawns (the same on every PC)");
+                    if (executingOnlyOnIssuer)
+                        Messages.Message("A join point interrupted your new colony before it was made. Press Settle again.",
+                            MessageTypeDefOf.RejectInput, historical: false);
+                    return;
+                }
+            }
+
             Map newMap = null;
             Faction newFaction;
 
@@ -292,8 +309,12 @@ public static class FactionCreator
 
     private static void PrepareGameInitData(int sessionId, Scenario scenario, bool self, List<ThingDefCount> startingPossessions)
     {
-        if (!self)
+        // Fold 2 (FIXES row 258, Guard 40): if a join point reloaded the game and cleared Current.Game.InitData
+        // on the issuer too, take the non-issuer initialization path instead of throwing NRE.
+        if (!self || (Current.Game.InitData == null && !LabOff.Row(258)))
         {
+            if (self)
+                MpLog.Warn("Multiplayer: Settle join point guard 40 (FIXES row 258): this PC issued the Settle, but a join point reloaded the game and dropped its page data; taking the other PCs' path");
             Current.Game.InitData = new GameInitData()
             {
                 startingPawnCount = GetStartingPawnsCountForScenario(scenario),

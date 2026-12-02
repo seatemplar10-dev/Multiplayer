@@ -30,6 +30,9 @@ public class FactionWorldData : IExposable
     public Storyteller storyteller;
     public StoryWatcher storyWatcher;
 
+    // Runtime-only per-faction goodwill situation cache (A13: not serialized; swapped ONLY in FactionContext.Set)
+    public GoodwillSituationManager goodwillSituationManager = new();
+
     // Monotonic per-faction active clock & per-faction ritual runtime state (backwards-compatible defaults for older saves)
     public int factionActiveTicks = -1;
     public int lastActiveAdvanceMpTick = -1;
@@ -74,10 +77,12 @@ public class FactionWorldData : IExposable
                 Find.Storyteller.difficulty);
             storyWatcher ??= new StoryWatcher();
             ritualStates ??= new Dictionary<int, FactionRitualState>();
+            goodwillSituationManager ??= new GoodwillSituationManager();
         }
         else if (Scribe.mode == LoadSaveMode.PostLoadInit)
         {
             ritualStates ??= new Dictionary<int, FactionRitualState>();
+            goodwillSituationManager ??= new GoodwillSituationManager();
         }
     }
 
@@ -107,7 +112,8 @@ public class FactionWorldData : IExposable
 
             history = new History(),
             storyteller = new Storyteller(Find.Storyteller.def, Find.Storyteller.difficultyDef, Find.Storyteller.difficulty),
-            storyWatcher = new StoryWatcher()
+            storyWatcher = new StoryWatcher(),
+            goodwillSituationManager = new GoodwillSituationManager()
         };
     }
 
@@ -125,7 +131,8 @@ public class FactionWorldData : IExposable
 
             history = Find.History,
             storyteller = Find.Storyteller,
-            storyWatcher = Find.StoryWatcher
+            storyWatcher = Find.StoryWatcher,
+            goodwillSituationManager = Find.FactionManager?.goodwillSituationManager ?? new GoodwillSituationManager()
         };
     }
 }

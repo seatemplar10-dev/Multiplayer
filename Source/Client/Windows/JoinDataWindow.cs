@@ -184,15 +184,7 @@ namespace Multiplayer.Client
         private void RefreshConfigNodes()
         {
             configsRoot = new Node { depth = -1 };
-            configDiffs = new List<ConfigFileDiff>();
-
-            if (!remote.hasConfigs) return;
-
-            var localConfigs = SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList());
-            configDiffs = ConfigDiffEngine.DiffConfigSets(
-                remote.remoteModConfigs.Select(c => new ConfigEntry(c.ModId, c.FileName, c.Contents)),
-                localConfigs.Select(c => new ConfigEntry(c.ModId, c.FileName, c.Contents)),
-                SyncConfigs.ignoredConfigsModIds);
+            configDiffs = JoinData.EvaluateConfigDiffs(remote).FileDiffs;
 
             foreach (var fileDiff in configDiffs)
             {
@@ -368,7 +360,7 @@ namespace Multiplayer.Client
                 Widgets.CheckboxLabeled(modData, "MpMismatchFiles".Translate(), ref modFilesMatch);
                 modData = modData.Down(modDataHeight);
 
-                var modConfigsMatch = !remote.hasConfigs || !configsRoot.children.Any();
+                var modConfigsMatch = !configsRoot.children.Any();
                 Widgets.DrawAltRect(modData);
                 Widgets.CheckboxLabeled(modData, "MpMismatchConfigs".Translate(), ref modConfigsMatch);
                 modData = modData.Down(modDataHeight);

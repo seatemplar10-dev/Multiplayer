@@ -44,10 +44,31 @@ namespace Multiplayer.Client.AsyncTime
             yield return AccessTools.Method(typeof(PowerNetManager), nameof(PowerNetManager.UpdatePowerNetsAndConnections_First));
             yield return AccessTools.Method(typeof(GlowGrid), nameof(GlowGrid.GlowGridUpdate_First));
             yield return AccessTools.Method(typeof(RegionGrid), nameof(RegionGrid.UpdateClean));
-            yield return AccessTools.Method(typeof(RegionAndRoomUpdater), nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms));
         }
 
         static bool Prefix() => Multiplayer.Client == null || !MapUpdateMarker.updating;
+    }
+
+    // Fold 3 (FIXES row 241, M3 — folded from SWC RoomRebuildUiFix): RegionGrid.GetValidRegionAt / DirectGrid / AllRegions call
+    // TryRebuildDirtyRegionsAndRooms outside Map.MapUpdate (mouse readout, inspect panes, tooltips).
+    // Skip in MapUpdate (existing CancelMapManagersUpdate) AND in interface reads; next tick or command rebuilds everywhere.
+    [HarmonyPatch(typeof(RegionAndRoomUpdater), nameof(RegionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms))]
+    static class CancelRoomRebuildOutsideSim
+    {
+        static int skipped;
+
+        static bool Prefix(RegionAndRoomUpdater __instance)
+        {
+            if (Multiplayer.Client == null) return true;
+            if (MapUpdateMarker.updating) return false;
+            if (!Multiplayer.InInterface || !__instance.Enabled || !__instance.AnythingToRebuild) return true;
+            if (LabOff.Row(241)) return true;
+
+            int n = System.Threading.Interlocked.Increment(ref skipped);
+            if (n <= 3 || (n & (n - 1)) == 0)
+                Log.Message($"[Multiplayer] row 241 guard: a UI read asked to rebuild dirty regions and rooms; left to the next tick or command (skip {n}, game tick {(Current.Game == null ? -1 : Find.TickManager.TicksGame)})");
+            return false;
+        }
     }
 
     [HarmonyPatch(typeof(DateNotifier), nameof(DateNotifier.DateNotifierTick))]

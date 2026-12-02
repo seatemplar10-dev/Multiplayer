@@ -31,6 +31,8 @@
       <Compile Include="../Client/Util/InvokerRule.cs" Link="InvokerRule.cs" />
       <Compile Include="../Client/Util/PatchGuard.cs" Link="PatchGuard.cs" />
       <Compile Include="../Client/Factions/FactionRepeaterCore.cs" Link="FactionRepeaterCore.cs" />
+      <Compile Include="../Client/Factions/GoodwillDriftCore.cs" Link="GoodwillDriftCore.cs" />
+      <Compile Include="../Client/AsyncTime/QuestOwnerCore.cs" Link="QuestOwnerCore.cs" />
     </ItemGroup>
 
     <ItemGroup>

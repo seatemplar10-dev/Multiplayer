@@ -3,6 +3,8 @@ using RimWorld.Planet;
 using System.Collections.Generic;
 using System.Linq;
 using Verse;
+using Multiplayer.Client.Comp;
+using Multiplayer.Client.Factions;
 using Multiplayer.Client.Persistent;
 using Multiplayer.Client.Saving;
 using Multiplayer.Common;
@@ -31,6 +33,16 @@ public class MultiplayerWorldComp : IHasSessionData
     // (lowest id, the first one FactionRepeater ticks) keeps world.storyState, which holds what it fired so far;
     // every other faction gets its own, made empty on first use. Sim only, same order on every PC.
     public List<FactionStoryState> factionWorldStoryStates = new();
+
+    // A1: Per-(playerFaction, npcFaction) natural goodwill drift timers (keyed by ((long)playerId << 32) | (uint)npcId).
+    // Stored on MultiplayerWorldComp (not FactionWorldData, avoiding ExposeFactionData stripping currentFactionId).
+    // No legacy Spectator timer migration (A2): all timers start cleanly at 0.
+    public Dictionary<long, int> naturalGoodwillTimers = new();
+    private List<NaturalGoodwillTimerEntry> naturalGoodwillTimersScribe;
+
+    // A25 (row 558): Quest ID -> owning real player faction ID (minimal owner attribution for world quests).
+    public Dictionary<int, int> questOwnerFactionIds = new();
+    private List<QuestOwnerEntry> questOwnerFactionIdsScribe;
 
     public StoryState WorldStoryStateFor(int factionId)
     {
@@ -65,12 +77,105 @@ public class MultiplayerWorldComp : IHasSessionData
         Scribe_Collections.Look(ref factionWorldStoryStates, "factionWorldStoryStates", LookMode.Deep, world);
         factionWorldStoryStates ??= new List<FactionStoryState>();
 
+        ExposeNaturalGoodwillTimers();
+        ExposeQuestOwnerFactionIds();
+
         sessionManager.ExposeSessions();
         // Ensure a pause lock session exists if there's any pause locks registered
         if (!PauseLockSession.pauseLocks.NullOrEmpty() && Scribe.mode == LoadSaveMode.PostLoadInit)
             sessionManager.AddSession(new PauseLockSession(null));
 
         DoBackCompat();
+    }
+
+    private void ExposeNaturalGoodwillTimers()
+    {
+        if (Scribe.mode == LoadSaveMode.Saving)
+        {
+            var fm = Find.FactionManager;
+            var sorted = GoodwillDriftCore.GetSortedEntries(
+                naturalGoodwillTimers,
+                fm != null ? id => fm.GetById(id) != null : null);
+            naturalGoodwillTimersScribe = new List<NaturalGoodwillTimerEntry>(sorted.Count);
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                var e = sorted[i];
+                naturalGoodwillTimersScribe.Add(new NaturalGoodwillTimerEntry
+                {
+                    playerFactionId = e.playerFactionId,
+                    npcFactionId = e.npcFactionId,
+                    ticks = e.ticks
+                });
+            }
+        }
+
+        Scribe_Collections.Look(ref naturalGoodwillTimersScribe, "naturalGoodwillTimers", LookMode.Deep);
+        naturalGoodwillTimersScribe ??= new List<NaturalGoodwillTimerEntry>();
+
+        if (Scribe.mode == LoadSaveMode.LoadingVars)
+        {
+            naturalGoodwillTimers = new Dictionary<long, int>(naturalGoodwillTimersScribe.Count);
+            for (int i = 0; i < naturalGoodwillTimersScribe.Count; i++)
+            {
+                var e = naturalGoodwillTimersScribe[i];
+                if (e != null && e.ticks > 0)
+                    naturalGoodwillTimers[GoodwillDriftCore.PackPair(e.playerFactionId, e.npcFactionId)] = e.ticks;
+            }
+        }
+        else if (Scribe.mode == LoadSaveMode.PostLoadInit || Scribe.mode == LoadSaveMode.Saving)
+        {
+            naturalGoodwillTimers ??= new Dictionary<long, int>();
+            naturalGoodwillTimersScribe = null;
+        }
+    }
+
+    private void ExposeQuestOwnerFactionIds()
+    {
+        if (Scribe.mode == LoadSaveMode.Saving)
+        {
+            HashSet<int> liveQuests = null;
+            if (Find.QuestManager != null)
+            {
+                liveQuests = new HashSet<int>();
+                var all = Find.QuestManager.QuestsListForReading;
+                for (int i = 0; i < all.Count; i++)
+                    if (all[i] != null)
+                        liveQuests.Add(all[i].id);
+            }
+
+            var sorted = QuestOwnerCore.GetSortedOwnerEntries(questOwnerFactionIds);
+            questOwnerFactionIdsScribe = new List<QuestOwnerEntry>(sorted.Count);
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                var e = sorted[i];
+                if (liveQuests != null && !liveQuests.Contains(e.questId))
+                    continue;
+                questOwnerFactionIdsScribe.Add(new QuestOwnerEntry
+                {
+                    questId = e.questId,
+                    factionId = e.factionId
+                });
+            }
+        }
+
+        Scribe_Collections.Look(ref questOwnerFactionIdsScribe, "questOwnerFactionIds", LookMode.Deep);
+        questOwnerFactionIdsScribe ??= new List<QuestOwnerEntry>();
+
+        if (Scribe.mode == LoadSaveMode.LoadingVars)
+        {
+            questOwnerFactionIds = new Dictionary<int, int>(questOwnerFactionIdsScribe.Count);
+            for (int i = 0; i < questOwnerFactionIdsScribe.Count; i++)
+            {
+                var e = questOwnerFactionIdsScribe[i];
+                if (e != null)
+                    questOwnerFactionIds[e.questId] = e.factionId;
+            }
+        }
+        else if (Scribe.mode == LoadSaveMode.PostLoadInit || Scribe.mode == LoadSaveMode.Saving)
+        {
+            questOwnerFactionIds ??= new Dictionary<int, int>();
+            questOwnerFactionIdsScribe = null;
+        }
     }
 
     private void DoBackCompat()
@@ -258,5 +363,31 @@ public class FactionStoryState : IExposable
         Scribe_Deep.Look(ref storyState, "storyState", world);
         if (Scribe.mode == LoadSaveMode.LoadingVars)
             storyState ??= new StoryState(world);
+    }
+}
+
+public class NaturalGoodwillTimerEntry : IExposable
+{
+    public int playerFactionId;
+    public int npcFactionId;
+    public int ticks;
+
+    public void ExposeData()
+    {
+        Scribe_Values.Look(ref playerFactionId, "playerFactionId");
+        Scribe_Values.Look(ref npcFactionId, "npcFactionId");
+        Scribe_Values.Look(ref ticks, "ticks");
+    }
+}
+
+public class QuestOwnerEntry : IExposable
+{
+    public int questId;
+    public int factionId;
+
+    public void ExposeData()
+    {
+        Scribe_Values.Look(ref questId, "questId");
+        Scribe_Values.Look(ref factionId, "factionId");
     }
 }

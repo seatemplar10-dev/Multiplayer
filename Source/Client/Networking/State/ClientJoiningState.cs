@@ -140,9 +140,15 @@ namespace Multiplayer.Client
                     .Take(10)
                     .Join(kv => $"{kv.name}: {kv.status}", "\n");
 
+                var configDisabledReason = defDiff ? null : JoinData.GetBlockingConfigDiffReason(remoteInfo);
+                if (configDisabledReason != null)
+                    Log.Warning($"Multiplayer: Connect anyway disabled (row 486): {configDisabledReason}");
+
                 Find.WindowStack.Add(new JoinDataWindow(remoteInfo, connector)
                 {
-                    connectAnywayDisabled = defDiff ? "MpMismatchDefsDiff".Translate() + defDiffStr : null,
+                    connectAnywayDisabled = defDiff
+                        ? "MpMismatchDefsDiff".Translate() + defDiffStr
+                        : configDisabledReason,
                     connectAnywayCallback = StartDownloading
                 });
 

@@ -214,34 +214,42 @@ namespace Multiplayer.Client
         {
             Log.Message($"Stopping multiplayer session from {new StackTrace().GetFrame(1).GetMethod().FullDescription()}");
 
-            OnMainThread.ClearScheduled();
-            LongEventHandler.ClearQueuedEvents();
-
-            if (session != null)
+            try
             {
-                session.Stop();
-                session = null;
+                OnMainThread.ClearScheduled();
+                LongEventHandler.ClearQueuedEvents();
 
-                Prefs.Apply();
+                if (session != null)
+                {
+                    session.Stop();
+                    session = null;
+
+                    Prefs.Apply();
+                }
+
+                if (LocalServer != null)
+                {
+                    LocalServer.running = false;
+                    localServerThread?.Join();
+                    LocalServer.TryStop();
+                    LocalServer = null;
+                }
+
+                game?.OnDestroy();
+                game = null;
+
+                TickPatch.Reset();
+                VTRSync.Reset();
+                Patches.SimGuards.Clear();   // 1.7 lab: guard frames and the C9 pin never carry over (FIXES row 97)
+                Patches.PatchTickmanagerPlayerCanControlGetter.ClearCache();
+
+                Find.WindowStack?.WindowOfType<ServerBrowser>()?.Cleanup(true);
+                SyncFieldUtil.ClearAllBufferedChanges();
             }
-
-            if (LocalServer != null)
+            finally
             {
-                LocalServer.running = false;
-                localServerThread?.Join();
-                LocalServer.TryStop();
-                LocalServer = null;
+                MpLifecycleEvents.RaiseMultiplayerStopped();
             }
-
-            game?.OnDestroy();
-            game = null;
-
-            TickPatch.Reset();
-            VTRSync.Reset();
-            Patches.SimGuards.Clear();   // 1.7 lab: guard frames and the C9 pin never carry over (FIXES row 97)
-
-            Find.WindowStack?.WindowOfType<ServerBrowser>()?.Cleanup(true);
-            SyncFieldUtil.ClearAllBufferedChanges();
 
             if (arbiterInstance)
             {

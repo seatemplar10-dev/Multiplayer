@@ -18,12 +18,27 @@ namespace Multiplayer.Client
     {
         public static List<ModMetaData> activeModsSnapshot;
         public static ModFileDict modFilesSnapshot;
+        private static bool warnedHostSentNoMsf;
 
         public static List<ClientInitDataPacket.ModData> WriteServerData(bool writeConfigs)
         {
             var configs = writeConfigs ? SyncConfigs.GetSyncableConfigContents(
                 activeModsSnapshot.Select(m => m.PackageIdNonUnique).ToList()
-            ) : [];
+            ) : new List<ModConfig>();
+
+            // Fold 5a (row 486, M4/M5): even when host has "Sync configs" OFF, attach one MSF record
+            // ("" sentinel when absent) so joiners can still detect and refuse sim-splitting MSF mismatches.
+            if (!writeConfigs && !LabOff.Row(486) && SyncConfigs.MsfLoaded)
+            {
+                var msfOwner = SyncConfigs.ResolveMsfOwnerModId();
+                var matchedOwner = string.IsNullOrEmpty(msfOwner)
+                    ? null
+                    : activeModsSnapshot
+                        .Select(m => m.PackageIdNonUnique)
+                        .FirstOrDefault(id => id.EqualsIgnoreCase(msfOwner));
+                if (matchedOwner != null)
+                    configs.Add(new ModConfig(matchedOwner, SyncConfigs.MsfSettingsFile, SyncConfigs.GetLocalMsfText() ?? ""));
+            }
             return activeModsSnapshot.Select(meta =>
             {
                 var files = modFilesSnapshot
@@ -77,16 +92,42 @@ namespace Multiplayer.Client
         private static IEnumerable<ConfigEntry> ToConfigEntries(IEnumerable<ModConfig> configs) =>
             configs.Select(c => new ConfigEntry(c.ModId, c.FileName, c.Contents));
 
+        public static ConfigJoinEvaluation EvaluateConfigDiffs(RemoteData remote)
+        {
+            bool msfLoaded = SyncConfigs.MsfLoaded;
+            var localConfigs = remote.hasConfigs
+                ? ToConfigEntries(SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList()))
+                : Array.Empty<ConfigEntry>();
+
+            var eval = ConfigJoinPolicy.Evaluate(
+                remoteHasConfigs: remote.hasConfigs,
+                remoteConfigs: ToConfigEntries(remote.remoteModConfigs),
+                localConfigs: localConfigs,
+                ignoredModIds: SyncConfigs.ignoredConfigsModIds,
+                msfLoadedLocally: msfLoaded,
+                localMsfContents: msfLoaded ? SyncConfigs.GetLocalMsfText() : null,
+                localMsfPath: msfLoaded ? Msf_OverrideConfigsPatch.CurrentPath() : null,
+                blockOnMsfDiff: !LabOff.Row(486));
+
+            if (eval.HostSentNoMsfRecordWhenConfigsOff && !warnedHostSentNoMsf)
+            {
+                warnedHostSentNoMsf = true;
+                Log.Warning("[Multiplayer] row 486: the host sent no MSF settings (config sync off, older host): MSF settings NOT checked for this join");
+            }
+
+            return eval;
+        }
+
+        public static string GetBlockingConfigDiffReason(RemoteData remote) =>
+            EvaluateConfigDiffs(remote).ConnectAnywayDisabledReason;
+
         public static bool CompareToLocal(RemoteData remote)
         {
             return
                 remote.remoteRwVersion == VersionControl.CurrentVersionString &&
                 remote.CompareMods(activeModsSnapshot) == ModListDiff.None &&
                 remote.remoteFiles.DictsEqual(modFilesSnapshot) &&
-                (!remote.hasConfigs || ConfigDiffEngine.ConfigsMatch(
-                    ToConfigEntries(remote.remoteModConfigs),
-                    ToConfigEntries(SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList())),
-                    SyncConfigs.ignoredConfigsModIds));
+                EvaluateConfigDiffs(remote).ConfigsMatch;
         }
 
         // The parts of CompareToLocal that fail, for the log
@@ -104,24 +145,18 @@ namespace Multiplayer.Client
             if (!remote.remoteFiles.DictsEqual(modFilesSnapshot))
                 parts.Add("mod files differ");
 
-            if (remote.hasConfigs)
+            var configEval = EvaluateConfigDiffs(remote);
+            var fileDiffs = configEval.FileDiffs;
+            if (fileDiffs.Count > 0)
             {
-                var local = SyncConfigs.GetSyncableConfigContents(remote.RemoteModIds.ToList());
-                var fileDiffs = ConfigDiffEngine.DiffConfigSets(
-                    ToConfigEntries(remote.remoteModConfigs),
-                    ToConfigEntries(local),
-                    SyncConfigs.ignoredConfigsModIds);
-                if (fileDiffs.Count > 0)
-                {
-                    static string TrimVal(string v) => v == null ? "<missing>" : (v.Length > 60 ? v.Substring(0, 60) + "..." : v);
-                    var filesSummary = fileDiffs.Take(10).Join(d => $"{d.ModId}/{d.FileName} ({d.Status})", ", ");
-                    var topKeys = fileDiffs
-                        .SelectMany(f => f.KeyDiffs.Select(k => $"{f.ModId}/{f.FileName}::{k.KeyPath} (host=\"{TrimVal(k.HostValue)}\", local=\"{TrimVal(k.LocalValue)}\")"))
-                        .Take(5)
-                        .ToList();
-                    var keysPart = topKeys.Count > 0 ? $"; top keys: [{string.Join(", ", topKeys)}]" : "";
-                    parts.Add($"configs: {fileDiffs.Count} file(s) differ [{filesSummary}]{keysPart}");
-                }
+                static string TrimVal(string v) => v == null ? "<missing>" : (v.Length > 60 ? v.Substring(0, 60) + "..." : v);
+                var filesSummary = fileDiffs.Take(10).Join(d => $"{d.ModId}/{d.FileName} ({d.Status})", ", ");
+                var topKeys = fileDiffs
+                    .SelectMany(f => f.KeyDiffs.Select(k => $"{f.ModId}/{f.FileName}::{k.KeyPath} (host=\"{TrimVal(k.HostValue)}\", local=\"{TrimVal(k.LocalValue)}\")"))
+                    .Take(5)
+                    .ToList();
+                var keysPart = topKeys.Count > 0 ? $"; top keys: [{string.Join(", ", topKeys)}]" : "";
+                parts.Add($"configs: {fileDiffs.Count} file(s) differ [{filesSummary}]{keysPart}");
             }
 
             return parts.Count == 0 ? "no difference found" : string.Join("; ", parts);

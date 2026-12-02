@@ -135,7 +135,7 @@ namespace Multiplayer.Client
             foreach (var faction in Find.FactionManager.AllFactions.Where(f => f.IsPlayer))
                 if (faction != Faction.OfPlayer)
                 {
-                    var factionData = FactionWorldData.New(spectator.loadID);
+                    var factionData = FactionWorldData.New(faction.loadID);
                     worldComp.factionData[faction.loadID] = factionData;
 
                     factionData.researchManager.progress = new(playerFactionData.researchManager.progress);

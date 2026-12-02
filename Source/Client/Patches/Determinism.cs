@@ -1040,4 +1040,136 @@ namespace Multiplayer.Client.Patches
         }
     }
 
+    // Fold 4 (FIXES row 242, supersedes MPCompat17 Moody.cs row 76; folded from SWC MoodCacheFix):
+    // Need_Mood.CurInstantLevel caches lastInstantMood at lastInstantMoodCheckTick. Any read outside the synced
+    // simulation (UI, Moody, RimHUD, join-point reload, long event) would poison that cache for the same tick on one PC only.
+    // Pattern mirrors RoomStatsCacheOnlyFromSimulation (row 261):
+    //  - Off-thread (!UnityData.IsInMainThread) checked FIRST (before static Ticking/ExecutingCmds!): returns last sim
+    //    value or baseLevel with zero mutation and zero ThoughtHandler static scratch-list access.
+    //  - Main-thread sim (Ticking || ExecutingCmds) runs vanilla + all mod patches untouched.
+    //  - Main-thread non-sim saves (lastInstantMoodCheckTick, lastInstantMood) in Priority.First Prefix and unconditionally
+    //    restores them in Priority.Last Finalizer. On a <250 ms live-UI hit (Multiplayer.InInterface), feeds the cached
+    //    pre-postfix value via vanilla's fast-return path (returns true) so transpilers and postfixes (e.g. NeurolictorAura)
+    //    still run exactly once with zero double-application.
+    [HarmonyPatch(typeof(Need_Mood), nameof(Need_Mood.CurInstantLevel), MethodType.Getter)]
+    static class MoodInstantLevelCacheOnlyFromSimulation
+    {
+        sealed class UiValue { public float value; public long at; public bool filled; }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Need_Mood, UiValue> uiValues = new();
+        const long RefreshMs = 250;
+
+        struct Saved
+        {
+            public bool restore, captureUi, isUiCall;
+            public UiValue ui;
+            public long now;
+            public int tick, curTick;
+            public float value;
+        }
+
+        [HarmonyPriority(Priority.First)]
+        static bool Prefix(Need_Mood __instance, ref float __result, out Saved __state)
+        {
+            __state = default;
+            if (Multiplayer.Client == null) return true;
+            if (LabOff.Row(242) || LabOff.Row(76)) return true;
+
+            // 1. Off the main thread (Waylith parallel pre-draw): checked BEFORE static Ticking/ExecutingCmds!
+            if (!UnityData.IsInMainThread)
+            {
+                int t = __instance.lastInstantMoodCheckTick;
+                __result = t != -9999 ? __instance.lastInstantMood : (__instance.def?.baseLevel ?? 0.5f);
+                return false;
+            }
+
+            // 2. Synced simulation on main thread: run vanilla + all mod patches unchanged
+            if (Multiplayer.Ticking || Multiplayer.ExecutingCmds)
+                return true;
+
+            var pawn = __instance.pawn;
+            if (__instance.thoughts == null || pawn?.health?.hediffSet == null || __instance.def == null)
+                return true;
+
+            int curTick = Find.TickManager?.TicksGame ?? -9999;
+            int prevTick = __instance.lastInstantMoodCheckTick;
+            float prevVal = __instance.lastInstantMood;
+
+            // 3. Simulation already filled this tick's cache: let real getter fast-return (writes nothing)
+            if (prevTick == curTick)
+                return true;
+
+            // 4. Non-sim main-thread read: save cache fields for Finalizer restore
+            bool inUi = Multiplayer.InInterface;
+            __state = new Saved
+            {
+                restore = true,
+                isUiCall = inUi,
+                tick = prevTick,
+                curTick = curTick,
+                value = prevVal
+            };
+
+            if (inUi)
+            {
+                var ui = uiValues.GetValue(__instance, _ => new UiValue());
+                long now = Environment.TickCount64;
+                if (ui.filled && now - ui.at < RefreshMs)
+                {
+                    __instance.lastInstantMoodCheckTick = curTick;
+                    __instance.lastInstantMood = ui.value;
+                    return true;
+                }
+                __state.captureUi = true;
+                __state.ui = ui;
+                __state.now = now;
+            }
+
+            return true;
+        }
+
+        [HarmonyPriority(Priority.Last)]
+        static Exception Finalizer(Need_Mood __instance, ref float __result, Saved __state, Exception __exception)
+        {
+            if (!__state.restore) return __exception;
+
+            int afterTick = __instance.lastInstantMoodCheckTick;
+            float afterVal = __instance.lastInstantMood;
+            __instance.lastInstantMoodCheckTick = __state.tick;
+            __instance.lastInstantMood = __state.value;
+
+            if (__exception == null)
+            {
+                // Only cache when the getter actually computed for curTick (protects against another prefix short-circuiting)
+                if (__state.captureUi && __state.ui != null && afterTick == __state.curTick)
+                {
+                    __state.ui.value = afterVal;
+                    __state.ui.at = __state.now;
+                    __state.ui.filled = true;
+                }
+                return null;
+            }
+
+            if (__state.isUiCall)
+            {
+                Log.ErrorOnce("[Multiplayer] row 242: a mood read for the interface threw (shown once): " + __exception,
+                    __exception.GetType().Name.GetHashCode() ^ 0x5EA22);
+                float fallback = __state.tick != -9999 ? __state.value : (__instance.def?.baseLevel ?? 0.5f);
+                if (__state.ui != null)
+                {
+                    if (!__state.ui.filled) __state.ui.value = fallback;
+                    __state.ui.at = __state.now;
+                    __state.ui.filled = true;
+                    __result = __state.ui.value;
+                }
+                else
+                {
+                    __result = fallback;
+                }
+                return null;
+            }
+
+            return __exception;
+        }
+    }
+
 }

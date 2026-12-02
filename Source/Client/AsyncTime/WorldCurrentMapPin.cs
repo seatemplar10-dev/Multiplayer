@@ -562,6 +562,7 @@ static class WorldCurrentMapPinLongEventPatch
                         if (target != f)
                         {
                             FactionContext.Set(target);
+                            MpLifecycleEvents.RaiseFactionContextChanged(target);
                             Multiplayer.WorldComp?.SetFaction(target);
                         }
                         if (Find.Maps != null)

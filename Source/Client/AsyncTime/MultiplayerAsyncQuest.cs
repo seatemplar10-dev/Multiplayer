@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Multiplayer.Client.Factions;
 using Multiplayer.Common;
 using RimWorld;
 using RimWorld.Planet;
@@ -34,6 +35,9 @@ namespace Multiplayer.Client.Comp
         static void Postfix(ref Quest __result)
         {
             if (Multiplayer.Client == null) return;
+
+            MultiplayerAsyncQuest.RecordQuestOwnerOnGenerate(__result);
+
             if (!Multiplayer.GameComp.asyncTime) return;
 
             MultiplayerAsyncQuest.CacheQuest(__result);
@@ -103,9 +107,11 @@ namespace Multiplayer.Client.Comp
     [HarmonyPatch(typeof(Quest), nameof(Quest.Accept))]
     static class SetContextForAccept
     {
-        static void Prefix(Quest __instance, ref AsyncTimeComp __state)
+        static void Prefix(Quest __instance, Pawn by, ref AsyncTimeComp __state)
         {
             if (Multiplayer.Client == null) return;
+
+            MultiplayerAsyncQuest.RecordQuestOwnerOnAccept(__instance, by);
 
             //Make sure quest is accepted and async time is enabled and there are parts to this quest
             if (__instance.State != QuestState.NotYetAccepted || !Multiplayer.GameComp.asyncTime || __instance.parts == null) return;
@@ -129,11 +135,105 @@ namespace Multiplayer.Client.Comp
         }
     }
 
+    // A25: Prune saved quest owner entry when QuestManager removes a quest.
+    [HarmonyPatch(typeof(QuestManager), nameof(QuestManager.Remove))]
+    static class PruneQuestOwnerOnRemove
+    {
+        static void Postfix(Quest quest)
+        {
+            if (Multiplayer.Client == null || quest == null) return;
+            Multiplayer.WorldComp?.questOwnerFactionIds?.Remove(quest.id);
+        }
+    }
+
+    // A25 (LabOff row 558): Push owning real player faction during Quest.QuestTick and Quest.Notify_SignalReceived
+    // ONLY when Faction.OfPlayer == spectatorFaction, using minimal owner chain (saved ID -> AccepterPawn.Faction -> null).
+    // Default-OFF for Field (EnableQuestOwnerPush = false) until V4 2-PC Codex F-0735 soak passes.
+    [HarmonyPatch]
+    static class PushQuestOwnerContextPatch
+    {
+        static IEnumerable<MethodInfo> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(Quest), nameof(Quest.QuestTick));
+            yield return AccessTools.Method(typeof(Quest), nameof(Quest.Notify_SignalReceived), new[] { typeof(Signal) });
+        }
+
+        static void Prefix(Quest __instance, out bool __state)
+        {
+            __state = false;
+            if (!MultiplayerAsyncQuest.EnableQuestOwnerPush) return;
+            if (Multiplayer.Client == null || Multiplayer.GameComp is not { multifaction: true }) return;
+            var worldComp = Multiplayer.WorldComp;
+            if (worldComp == null || __instance == null) return;
+            if (Faction.OfPlayerSilentFail != worldComp.spectatorFaction) return;
+            if (LabOff.Row(558)) return;
+
+            var owner = MultiplayerAsyncQuest.ResolveQuestOwnerFaction(__instance, worldComp);
+            if (owner == null) return;
+
+            FactionExtensions.PushFaction(null, owner);
+            __state = true;
+        }
+
+        static void Finalizer(bool __state)
+        {
+            if (__state && FactionContext.stack.Count > 0)
+                FactionExtensions.PopFaction();
+        }
+    }
+
     public static class MultiplayerAsyncQuest
     {
+        // A25 (LabOff row 558): Field gate rule (Judge 3) — default OFF until V4 2-PC Codex F-0735 soak passes;
+        // once green, flip to true with LabOff.Row(558) as its lab kill-switch.
+        public static bool EnableQuestOwnerPush = false;
+
         //Probably should move this to a class so its not a Dictionary of Lists
         private static readonly Dictionary<AsyncTimeComp, List<Quest>> mapQuestsCache = new Dictionary<AsyncTimeComp, List<Quest>>();
         private static readonly List<Quest> worldQuestsCache = new List<Quest>();
+
+        internal static bool IsRealPlayerFaction(Faction faction, MultiplayerWorldComp worldComp) =>
+            faction is { IsPlayer: true } && worldComp != null && faction != worldComp.spectatorFaction;
+
+        internal static void RecordQuestOwnerOnGenerate(Quest quest)
+        {
+            if (quest == null || Multiplayer.GameComp is not { multifaction: true }) return;
+            var worldComp = Multiplayer.WorldComp;
+            if (worldComp == null) return;
+
+            var current = Faction.OfPlayerSilentFail;
+            if (IsRealPlayerFaction(current, worldComp))
+                worldComp.questOwnerFactionIds[quest.id] = current.loadID;
+        }
+
+        internal static void RecordQuestOwnerOnAccept(Quest quest, Pawn by)
+        {
+            if (quest == null || quest.State != QuestState.NotYetAccepted || Multiplayer.GameComp is not { multifaction: true }) return;
+            var worldComp = Multiplayer.WorldComp;
+            if (worldComp == null) return;
+
+            var owner = IsRealPlayerFaction(by?.Faction, worldComp)
+                ? by.Faction
+                : IsRealPlayerFaction(Faction.OfPlayerSilentFail, worldComp)
+                    ? Faction.OfPlayerSilentFail
+                    : null;
+
+            if (owner != null)
+                worldComp.questOwnerFactionIds[quest.id] = owner.loadID;
+        }
+
+        internal static Faction ResolveQuestOwnerFaction(Quest quest, MultiplayerWorldComp worldComp)
+        {
+            if (quest == null || worldComp == null || Find.FactionManager == null) return null;
+
+            int? ownerId = QuestOwnerCore.ResolveOwnerFactionId(
+                quest.id,
+                worldComp.questOwnerFactionIds,
+                quest.AccepterPawn?.Faction?.loadID,
+                id => IsRealPlayerFaction(Find.FactionManager.GetById(id), worldComp));
+
+            return ownerId.HasValue ? Find.FactionManager.GetById(ownerId.Value) : null;
+        }
 
         //List of quest parts that have mapParent as field
         private static readonly List<Type> questPartsToCheck = new List<Type>()
@@ -161,22 +261,32 @@ namespace Multiplayer.Client.Comp
         /// <returns>If map is found in cache</returns>
         public static bool TryRemoveCachedMap(AsyncTimeComp mapAsyncTimeComp)
         {
-            if (mapQuestsCache.TryGetValue(mapAsyncTimeComp, out var quests))
-            {
-                worldQuestsCache.AddRange(quests);
-                return mapQuestsCache.Remove(mapAsyncTimeComp);
-            }
+            var worldComp = Multiplayer.Client != null && Multiplayer.GameComp is { multifaction: true }
+                ? Multiplayer.WorldComp
+                : null;
+            var mapOwner = mapAsyncTimeComp?.map?.ParentFaction;
+            bool recordOwner = IsRealPlayerFaction(mapOwner, worldComp);
 
-            return false;
+            return QuestOwnerCore.MoveMapQuestsToWorld(
+                mapQuestsCache,
+                worldQuestsCache,
+                mapAsyncTimeComp,
+                recordOwner
+                    ? q =>
+                    {
+                        if (!worldComp.questOwnerFactionIds.ContainsKey(q.id))
+                            worldComp.questOwnerFactionIds[q.id] = mapOwner.loadID;
+                    }
+                    : null);
         }
 
         /// <summary>
-        /// Tries to remove Quest from Map and World cache
+        /// Tries to remove Quest from Map and World cache (A24: removes from every map list and world list)
         /// </summary>
         /// <param name="quest">Quest to remove</param>
         /// <returns>If quest is found in cache</returns>
         public static bool TryRemoveCachedQuest(Quest quest)
-            => mapQuestsCache.SingleOrDefault(x => x.Value.Contains(quest)).Value?.Remove(quest) ?? false | worldQuestsCache.Remove(quest);
+            => QuestOwnerCore.RemoveQuest(mapQuestsCache, worldQuestsCache, quest);
 
         /// <summary>
         /// Attempts to get the MapAsyncTimeComp cached for that quest
@@ -208,10 +318,10 @@ namespace Multiplayer.Client.Comp
                 if (MpVersion.IsDebug)
                     Log.Message($"Info: Found AsyncTimeMap: '{mapAsyncTimeComp.map.Parent.Label}' for Quest: '{quest.name}'");
             }
-            //if it doesn't add it to the world quest list
+            //if it doesn't add it to the world quest list (A23: deduplicate before adding to prevent 2x ticking)
             else
             {
-                worldQuestsCache.Add(quest);
+                QuestOwnerCore.AddWorldQuest(mapQuestsCache, worldQuestsCache, quest);
                 if (MpVersion.IsDebug)
                     Log.Message($"Info: Could not find AsyncTimeMap for Quest: '{quest.name}'");
             }
