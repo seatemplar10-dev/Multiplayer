@@ -122,6 +122,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
                 catch (Exception e)
                 {
                     Log.Error(e.ToString());
+                    SyncTrace.Poison("WorldTick", "DissolutionGoodwill", e, requireSimActive: false);
                 }
                 try
                 {
@@ -130,6 +131,7 @@ public class AsyncWorldTimeComp : IExposable, ITickable
                 catch (Exception e)
                 {
                     Log.Error(e.ToString());
+                    SyncTrace.Poison("WorldTick", "DissolutionPollution", e, requireSimActive: false);
                 }
             }
         }

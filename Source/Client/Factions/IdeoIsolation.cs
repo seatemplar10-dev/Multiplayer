@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Xml;
 using HarmonyLib;
+using Multiplayer.Client.Desyncs;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
@@ -197,6 +198,7 @@ public static class IdeoCloner
         {
             Scribe.ForceStop();
             Log.Error($"[Multiplayer] IdeoCloner.CloneClassicIdeo failed for ideo {source.id} ({source.name}): {ex}");
+            SyncTrace.Poison("IdeoCloner", $"ideo:{source.id}", ex, requireSimActive: false);
             return null;
         }
         finally

@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Multiplayer.Client.Util;
+using Multiplayer.Common;
 
 namespace Tests;
 
@@ -176,5 +177,142 @@ public class SettingsStoreHashTest
 
         SettingsStoreHash.Diff(a, b).Should().BeEmpty();
         SettingsStoreHash.Diff(a, c).Should().Equal("Config/Mod_111_Sim.xml");
+    }
+
+    [Test]
+    public void ResolveModId_ExtractsFromModFilename_HugsLib_Msf_AndFolderMap()
+    {
+        SettingsStoreHash.ResolveModId("Config/Mod_example.mod_ExampleMod.xml").Should().Be("example.mod");
+        SettingsStoreHash.ResolveModId("Config/Mod_2890901044_Controller.xml").Should().Be("2890901044");
+        SettingsStoreHash.ResolveModId("HugsLib/ModSettings.xml").Should().Be(SettingsStoreHash.HugsLibModId);
+        SettingsStoreHash.ResolveModId(@"C:\SaveData\HugsLib\ModSettings.xml").Should().Be(SettingsStoreHash.HugsLibModId);
+        SettingsStoreHash.ResolveModId("Config/ModSettingsFrameworkMod_Settings.xml").Should().Be("ModSettingsFrameworkMod_Settings");
+
+        var folderMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["2890901044"] = "ceteam.combatextended",
+            ["My"] = "author.short",
+            ["My_Mod_Folder"] = "author.longmod",
+        };
+        SettingsStoreHash.ResolveModId("Config/Mod_2890901044_Controller.xml", folderMap).Should().Be("ceteam.combatextended");
+        SettingsStoreHash.ResolveModId("Config/Mod_My_Mod_Folder_My_Settings.xml", folderMap).Should().Be("author.longmod");
+    }
+
+    [Test]
+    public void HashFile_AndComputeLines_PassResolvedModId_ToConfigDiffEngineIgnoredXPaths()
+    {
+        const string modId = "test.w0.xpathmod";
+        const string hostXml = """
+            <SettingsBlock>
+              <ModSettings Class="Test.Settings">
+                <localOnlyCache>host-pc-path</localOnlyCache>
+                <simRate>2</simRate>
+              </ModSettings>
+            </SettingsBlock>
+            """;
+        const string localXml = """
+            <SettingsBlock>
+              <ModSettings Class="Test.Settings">
+                <localOnlyCache>client-pc-path</localOnlyCache>
+                <simRate>2</simRate>
+              </ModSettings>
+            </SettingsBlock>
+            """;
+        const string simChangedXml = """
+            <SettingsBlock>
+              <ModSettings Class="Test.Settings">
+                <localOnlyCache>host-pc-path</localOnlyCache>
+                <simRate>5</simRate>
+              </ModSettings>
+            </SettingsBlock>
+            """;
+
+        ConfigDiffEngine.IgnoredXPathsByMod[modId] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "localOnlyCache"
+        };
+        try
+        {
+            var rel = $"Config/Mod_{modId}_Settings.xml";
+            var rootHost = MakeRoot((rel, hostXml));
+            var rootLocal = MakeRoot((rel, localXml));
+            var rootChanged = MakeRoot((rel, simChangedXml));
+
+            SettingsStoreHash.HashFile(Path.Combine(rootHost, rel))
+                .Should().Be(SettingsStoreHash.HashFile(Path.Combine(rootLocal, rel)));
+
+            var hostLines = SettingsStoreHash.ComputeLines(rootHost, [], [modId]);
+            var localLines = SettingsStoreHash.ComputeLines(rootLocal, [], [modId]);
+            var changedLines = SettingsStoreHash.ComputeLines(rootChanged, [], [modId]);
+
+            SettingsStoreHash.Diff(hostLines, localLines).Should().BeEmpty();
+            SettingsStoreHash.Diff(hostLines, changedLines).Should().Equal(rel);
+        }
+        finally
+        {
+            ConfigDiffEngine.IgnoredXPathsByMod.Remove(modId);
+        }
+    }
+
+    [Test]
+    public void ComputeLines_WithFolderToModIdMap_AppliesPerModIgnoredXPathsForWorkshopFolders()
+    {
+        const string workshopFolder = "2890901044";
+        const string packageId = "test.w0.workshopmod";
+        const string hostXml = "<SettingsBlock><ModSettings><uiCache>A</uiCache><damageMult>1.0</damageMult></ModSettings></SettingsBlock>";
+        const string localXml = "<SettingsBlock><ModSettings><uiCache>B</uiCache><damageMult>1.0</damageMult></ModSettings></SettingsBlock>";
+        const string changedXml = "<SettingsBlock><ModSettings><uiCache>A</uiCache><damageMult>2.0</damageMult></ModSettings></SettingsBlock>";
+
+        var folderToModId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [workshopFolder] = packageId
+        };
+
+        ConfigDiffEngine.IgnoredXPathsByMod[packageId] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "uiCache"
+        };
+        try
+        {
+            var rel = $"Config/Mod_{workshopFolder}_Controller.xml";
+            var hostLines = SettingsStoreHash.ComputeLines(MakeRoot((rel, hostXml)), [], [workshopFolder], folderToModId);
+            var localLines = SettingsStoreHash.ComputeLines(MakeRoot((rel, localXml)), [], [workshopFolder], folderToModId);
+            var changedLines = SettingsStoreHash.ComputeLines(MakeRoot((rel, changedXml)), [], [workshopFolder], folderToModId);
+
+            SettingsStoreHash.Diff(hostLines, localLines).Should().BeEmpty();
+            SettingsStoreHash.Diff(hostLines, changedLines).Should().Equal(rel);
+        }
+        finally
+        {
+            ConfigDiffEngine.IgnoredXPathsByMod.Remove(packageId);
+        }
+    }
+
+    [Test]
+    public void HashFile_HugsLibSettings_AppliesIgnoredXPathsForHugsLibModId()
+    {
+        const string hostXml = "<ModsSettings><ModA><localHint>one</localHint><simFlag>True</simFlag></ModA></ModsSettings>";
+        const string localXml = "<ModsSettings><ModA><localHint>two</localHint><simFlag>True</simFlag></ModA></ModsSettings>";
+
+        bool hadExisting = ConfigDiffEngine.IgnoredXPathsByMod.TryGetValue(SettingsStoreHash.HugsLibModId, out var prev);
+        var set = hadExisting && prev != null
+            ? new HashSet<string>(prev, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        set.Add("ModA/localHint");
+        ConfigDiffEngine.IgnoredXPathsByMod[SettingsStoreHash.HugsLibModId] = set;
+
+        try
+        {
+            var a = SettingsStoreHash.ComputeLines(MakeRoot(("HugsLib/ModSettings.xml", hostXml)), [], []);
+            var b = SettingsStoreHash.ComputeLines(MakeRoot(("HugsLib/ModSettings.xml", localXml)), [], []);
+            SettingsStoreHash.Diff(a, b).Should().BeEmpty();
+        }
+        finally
+        {
+            if (hadExisting && prev != null)
+                ConfigDiffEngine.IgnoredXPathsByMod[SettingsStoreHash.HugsLibModId] = prev;
+            else
+                ConfigDiffEngine.IgnoredXPathsByMod.Remove(SettingsStoreHash.HugsLibModId);
+        }
     }
 }

@@ -6,6 +6,7 @@ using System.Reflection.Emit;
 using System.Threading.Tasks;
 using RimWorld.Planet;
 using Gilzoide.ManagedJobs;
+using Multiplayer.Client.Desyncs;
 using Unity.Jobs;
 using Verse;
 
@@ -59,6 +60,7 @@ namespace Multiplayer.Client.Patches
             catch (Exception e)
             {
                 Log.Error($"Multiplayer: Row123 inline PathGridDoorsBlockedJob faulted: {e}");
+                SyncTrace.Poison("Row123", "DoorBlockedJob", e, requireSimActive: true);
             }
             return dependsOn;
         }

@@ -20,6 +20,7 @@ namespace Multiplayer.Client.Util;
 public static class SettingsStoreHash
 {
     public const string ErrorHash = "ERROR";
+    public const string HugsLibModId = "unlimitedhugs.hugslib";
     public static readonly string[] OwnFileStores = [];   // extra relative paths (stage 2: fill from checker A once the files are verified)
 
     public static bool IsIgnored(string fileName, ICollection<string> ignoredFolders)
@@ -71,18 +72,77 @@ public static class SettingsStoreHash
         return list.Distinct(StringComparer.Ordinal).OrderBy(s => s, StringComparer.Ordinal).ToList();
     }
 
-    public static string[] ComputeLines(string root, ICollection<string> ignoredFolders) =>
-        ComputeLines(root, ignoredFolders, null!);
+    public static string ResolveModId(string path) =>
+        ResolveModId(path, null!);
 
-    public static string[] ComputeLines(string root, ICollection<string> ignoredFolders, ICollection<string> activeFolders)
+    public static string ResolveModId(string path, IReadOnlyDictionary<string, string> folderToModId)
+    {
+        if (string.IsNullOrEmpty(path))
+            return string.Empty;
+
+        var normalized = path.Replace('\\', '/');
+        if (normalized.Equals("HugsLib/ModSettings.xml", StringComparison.OrdinalIgnoreCase)
+            || normalized.EndsWith("/HugsLib/ModSettings.xml", StringComparison.OrdinalIgnoreCase))
+            return HugsLibModId;
+
+        var fileName = Path.GetFileName(path);
+        if (string.IsNullOrEmpty(fileName))
+            return string.Empty;
+
+        if (fileName.StartsWith("Mod_", StringComparison.OrdinalIgnoreCase))
+        {
+            if (folderToModId != null)
+            {
+                string bestModId = string.Empty;
+                int bestLen = -1;
+                foreach (var kv in folderToModId)
+                {
+                    if (string.IsNullOrEmpty(kv.Key) || string.IsNullOrEmpty(kv.Value))
+                        continue;
+                    if (kv.Key.Length > bestLen
+                        && fileName.StartsWith("Mod_" + kv.Key + "_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bestLen = kv.Key.Length;
+                        bestModId = kv.Value;
+                    }
+                }
+                if (bestLen >= 0)
+                    return bestModId;
+            }
+
+            var stem = Path.GetFileNameWithoutExtension(fileName).Substring(4);
+            var sep = stem.LastIndexOf('_');
+            if (sep > 0)
+                return stem.Substring(0, sep);
+            if (stem.Length > 0)
+                return stem;
+        }
+
+        return Path.GetFileNameWithoutExtension(fileName);
+    }
+
+    public static string[] ComputeLines(string root, ICollection<string> ignoredFolders) =>
+        ComputeLines(root, ignoredFolders, null!, null!);
+
+    public static string[] ComputeLines(string root, ICollection<string> ignoredFolders, ICollection<string> activeFolders) =>
+        ComputeLines(root, ignoredFolders, activeFolders, null!);
+
+    public static string[] ComputeLines(
+        string root,
+        ICollection<string> ignoredFolders,
+        ICollection<string> activeFolders,
+        IReadOnlyDictionary<string, string> folderToModId)
     {
         var lines = new List<string>();
         foreach (var rel in ListStoreFiles(root, ignoredFolders, activeFolders))
-            lines.Add(rel + "\t" + HashFile(Path.Combine(root, rel)));
+            lines.Add(rel + "\t" + HashFile(Path.Combine(root, rel), ResolveModId(rel, folderToModId)));
         return lines.ToArray();
     }
 
-    public static string HashFile(string path)
+    public static string HashFile(string path) =>
+        HashFile(path, ResolveModId(path));
+
+    public static string HashFile(string path, string modId)
     {
         try
         {
@@ -101,7 +161,8 @@ public static class SettingsStoreHash
                 using (var reader = new StreamReader(new MemoryStream(rawBytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
                     rawText = reader.ReadToEnd();
 
-                var canonical = ConfigDiffEngine.TryCanonicalize(string.Empty, Path.GetFileName(path), rawText);
+                var effectiveModId = string.IsNullOrEmpty(modId) ? ResolveModId(path) : modId;
+                var canonical = ConfigDiffEngine.TryCanonicalize(effectiveModId, Path.GetFileName(path), rawText);
                 if (canonical != null)
                     toHash = Encoding.UTF8.GetBytes(canonical);
             }

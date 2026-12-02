@@ -72,8 +72,27 @@ public static class SettingsCheck
         return folders;
     }
 
+    static IReadOnlyDictionary<string, string> ActiveFolderToModId()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in LoadedModManager.RunningMods)
+        {
+            var id = mod.ModMetaData?.PackageIdNonUnique;
+            if (id != null && SyncConfigs.ignoredConfigsModIds.Contains(id, StringComparer.OrdinalIgnoreCase))
+                continue;
+            if (!string.IsNullOrEmpty(mod.FolderName) && !string.IsNullOrEmpty(id))
+            {
+                map[mod.FolderName] = id;
+                var sanitized = GenText.SanitizeFilename(mod.FolderName);
+                if (!string.IsNullOrEmpty(sanitized))
+                    map[sanitized] = id;
+            }
+        }
+        return map;
+    }
+
     public static string[] LocalLines() =>
-        SettingsStoreHash.ComputeLines(GenFilePaths.SaveDataFolderPath, IgnoredFolders(), ActiveFolders());
+        SettingsStoreHash.ComputeLines(GenFilePaths.SaveDataFolderPath, IgnoredFolders(), ActiveFolders(), ActiveFolderToModId());
 
     // Once per process, at startup.
     public static void LogStart()

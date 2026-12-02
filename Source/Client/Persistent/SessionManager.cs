@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Multiplayer.API;
+using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Saving;
 using Multiplayer.Common;
 using RimWorld;
@@ -169,6 +170,7 @@ public class SessionManager : IHasSessionData, ISessionManager
             catch (Exception e)
             {
                 Log.Error($"Trying to write semi persistent session for {session} failed with exception:\n{e}");
+                SyncTrace.Poison("SessionWrite", session.GetType().Name, e, requireSimActive: false);
             }
         }
     }
@@ -212,6 +214,7 @@ public class SessionManager : IHasSessionData, ISessionManager
             catch (Exception e)
             {
                 Log.Error($"Trying to read semi persistent session of type {objType} failed with exception:\n{e}");
+                SyncTrace.Poison("SessionRead", objType?.Name ?? "Unknown", e, requireSimActive: false);
             }
         }
     }

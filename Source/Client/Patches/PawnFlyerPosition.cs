@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
+using Multiplayer.Client.Desyncs;
 using RimWorld;
 using Verse;
 
@@ -29,7 +30,12 @@ namespace Multiplayer.Client.Patches
             // lab switch row 256 (wave 2, 17 Nov): off = old behaviour
             if (!LabOff.Row(256))
             try { OwnRecompute(flyer.GetType())?.Invoke(flyer, null); }
-            catch (Exception e) { Log.ErrorOnce($"Multiplayer: {flyer.GetType()}.RecomputePosition threw (FIXES row 256): {e.InnerException ?? e}", 2560256); }
+            catch (Exception e)
+            {
+                var inner = e.InnerException ?? e;
+                Log.ErrorOnce($"Multiplayer: {flyer.GetType()}.RecomputePosition threw (FIXES row 256): {inner}", 2560256);
+                SyncTrace.Poison("PawnFlyerPosition", flyer.GetType().Name, inner, requireSimActive: false);
+            }
         }
 
         static MethodInfo OwnRecompute(Type type)

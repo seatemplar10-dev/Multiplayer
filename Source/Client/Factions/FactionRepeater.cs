@@ -4,39 +4,34 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using Multiplayer.Client.Desyncs;
 using Multiplayer.Client.Factions;
 using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client
 {
-    static class FactionRepeater
+    internal static partial class FactionRepeater
     {
         public static bool Template<T>(IDictionary<int, T> factionIdToData, Action<T> dataProcessor, Map map, ref bool ignore)
         {
             if (Multiplayer.Client == null || ignore) return true;
 
             var spectatorId = Multiplayer.WorldComp.spectatorFaction.loadID;
-            ignore = true;
-            foreach (var (id, data) in factionIdToData)
-            {
-                if (id == spectatorId)
-                    continue;
-
-                map.PushFaction(id);
-                try
-                {
-                    dataProcessor(data);
-                }
-                catch (Exception e)
+            return Execute(
+                factionIdToData,
+                spectatorId,
+                map,
+                static (m, id) => m.PushFaction(id),
+                static m => m.PopFaction(),
+                dataProcessor,
+                static (id, e) =>
                 {
                     Log.Error($"Exception in FactionRepeater for faction {id} {Faction.OfPlayer}: {e}");
-                }
-                map.PopFaction();
-            }
-            ignore = false;
-
-            return false;
+                    SyncTrace.Poison("FactionRepeater", $"{typeof(T).Name}:{id}", e, requireSimActive: false);
+                },
+                ref ignore
+            );
         }
     }
 
