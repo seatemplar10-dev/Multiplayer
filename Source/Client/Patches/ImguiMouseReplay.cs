@@ -146,7 +146,7 @@ namespace Multiplayer.Client.Patches
                 // would otherwise drop keyboard and scroll on every multi-click frame.
                 disabled = true;
                 Console.Error.WriteLine($"[ImguiDispatch] input dispatch threw (Multiplayer row 197 replay, now off): {e}");
-                Log.Warning("Multiplayer: mouse event replay (row 197) failed and is now off for this session");
+                Log.Warning($"Multiplayer: mouse event replay (row 197) failed and is now off for this session: {e}");
             }
             finally
             {

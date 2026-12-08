@@ -76,14 +76,15 @@ namespace Multiplayer.Client.AsyncTime
     {
         static void Prefix(DateNotifier __instance, ref int? __state)
         {
-            if (Multiplayer.Client == null && Multiplayer.RealPlayerFaction != null) return;
+            if (Multiplayer.Client == null || Multiplayer.game == null || Multiplayer.RealPlayerFaction == null || Multiplayer.game.gameComp is { multifaction: true }) return;
 
             Map map = __instance.FindPlayerHomeWithMinTimezone();
-            if (map == null) return;
+            var asyncTime = map?.AsyncTime();
+            if (asyncTime == null) return;
 
             __state = Find.TickManager.TicksGame;
             FactionContext.Push(Multiplayer.RealPlayerFaction);
-            Find.TickManager.DebugSetTicksGame(map.AsyncTime().mapTicks);
+            Find.TickManager.DebugSetTicksGame(asyncTime.mapTicks);
         }
 
         static void Finalizer(int? __state)

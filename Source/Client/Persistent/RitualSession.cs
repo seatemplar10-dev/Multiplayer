@@ -72,12 +72,15 @@ public class RitualSession : SemiPersistentSession
     [SyncMethod]
     public void Remove()
     {
+        if (!BelongsTo(Faction.OfPlayerSilentFail)) return;
         map.MpComp().sessionManager.RemoveSession(this);
     }
 
     [SyncMethod]
     public void Start()
     {
+        if (!BelongsTo(Faction.OfPlayerSilentFail)) return;
+
         RitualBehaviorWorker_GravshipLaunch gravshipBehavior = null;
         bool prevForceVisitorsToLeave = false;
         bool prevBoardColonyAnimals = false;
@@ -180,6 +183,7 @@ public class RitualSession : SemiPersistentSession
     [SyncMethod]
     public void SetGravshipRitualData(bool forceVisitorsToLeave, bool boardColonyAnimals, bool boardColonyMechs)
     {
+        if (!BelongsTo(Faction.OfPlayerSilentFail)) return;
         data.forceVisitorsToLeave = forceVisitorsToLeave;
         data.boardColonyAnimals = boardColonyAnimals;
         data.boardColonyMechs = boardColonyMechs;

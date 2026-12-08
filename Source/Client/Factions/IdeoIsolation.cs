@@ -233,6 +233,28 @@ public static class IdeoIsolation
         && faction.IsPlayer
         && faction != Multiplayer.WorldComp?.spectatorFaction;
 
+    // MP-5a: Push a ritual lord's owning real player faction when it differs from the current context
+    // (e.g. a visiting faction running a ritual on another faction's map or under Spectator).
+    internal static bool TryPushLordFaction(LordJob_Ritual ritualJob, Faction lordFaction, out Map pushedMap)
+    {
+        pushedMap = null;
+        if (lordFaction is not { IsPlayer: true }) return false;
+        var spectator = Multiplayer.game?.worldComp?.spectatorFaction;
+        if (lordFaction == spectator || lordFaction == Faction.OfPlayerSilentFail) return false;
+
+        var map = ritualJob?.lord?.lordManager?.map;
+        if (map != null && map.MpComp()?.factionData?.ContainsKey(lordFaction.loadID) == true)
+        {
+            map.PushFaction(lordFaction, force: true);
+            pushedMap = map;
+        }
+        else
+        {
+            FactionExtensions.PushFaction(null, lordFaction, force: true);
+        }
+        return true;
+    }
+
     public static FactionWorldData GetFactionWorldData(Faction faction)
     {
         if (faction == null || Multiplayer.game == null || Multiplayer.WorldComp == null)
@@ -1156,7 +1178,7 @@ static class FloatMenuStartRitualCooldownPatch
     }
 }
 
-// Per-LordJob_Ritual isolated outcomeEffect.compDatas during LordJobTick.
+// Per-LordJob_Ritual isolated outcomeEffect.compDatas + lord faction context during LordJobTick.
 [HarmonyPatch(typeof(LordJob_Ritual), nameof(LordJob_Ritual.LordJobTick))]
 static class LordJobRitualTickCompDatasPatch
 {
@@ -1165,11 +1187,20 @@ static class LordJobRitualTickCompDatasPatch
         public bool swapped;
         public RitualOutcomeEffectWorker worker;
         public List<RitualOutcomeComp_Data> prevCompDatas;
+        public bool pushedFaction;
+        public Map pushedMap;
     }
 
     static void Prefix(LordJob_Ritual __instance, ref SwapState __state)
     {
         if (!IdeoIsolation.IsMultifactionActive) return;
+
+        var lordFaction = __instance.lord?.faction;
+        if (IdeoIsolation.TryPushLordFaction(__instance, lordFaction, out var pushedMap))
+        {
+            __state.pushedFaction = true;
+            __state.pushedMap = pushedMap;
+        }
 
         var worker = __instance.Ritual?.outcomeEffect;
         if (worker == null) return;
@@ -1177,12 +1208,9 @@ static class LordJobRitualTickCompDatasPatch
         var isolated = IdeoIsolation.GetOrCreateCompDatas(__instance);
         if (isolated == null) return;
 
-        __state = new SwapState
-        {
-            swapped = true,
-            worker = worker,
-            prevCompDatas = worker.compDatas
-        };
+        __state.swapped = true;
+        __state.worker = worker;
+        __state.prevCompDatas = worker.compDatas;
         worker.compDatas = isolated;
     }
 
@@ -1190,10 +1218,13 @@ static class LordJobRitualTickCompDatasPatch
     {
         if (__state.swapped && __state.worker != null)
             __state.worker.compDatas = __state.prevCompDatas;
+
+        if (__state.pushedFaction)
+            __state.pushedMap.PopFaction();
     }
 }
 
-// Per-LordJob_Ritual isolated outcomeEffect.compDatas + per-faction lastFinishedTick during ApplyOutcome.
+// Per-LordJob_Ritual isolated outcomeEffect.compDatas + per-faction lastFinishedTick + lord faction context during ApplyOutcome.
 [HarmonyPatch(typeof(LordJob_Ritual), nameof(LordJob_Ritual.ApplyOutcome))]
 static class LordJobRitualApplyOutcomePatch
 {
@@ -1207,6 +1238,8 @@ static class LordJobRitualApplyOutcomePatch
         public bool swappedCompDatas;
         public RitualOutcomeEffectWorker worker;
         public List<RitualOutcomeComp_Data> prevCompDatas;
+        public bool pushedFaction;
+        public Map pushedMap;
     }
 
     static void Prefix(LordJob_Ritual __instance, float progress, bool cancelled, ref OutcomeState __state)
@@ -1222,6 +1255,12 @@ static class LordJobRitualApplyOutcomePatch
             prevFactionOverride = IdeoIsolation.ritualFactionOverride,
             prevLastFinishedTick = __instance.ritual?.lastFinishedTick ?? -1
         };
+
+        if (IdeoIsolation.TryPushLordFaction(__instance, lordFaction, out var pushedMap))
+        {
+            __state.pushedFaction = true;
+            __state.pushedMap = pushedMap;
+        }
 
         IdeoIsolation.ritualFactionOverride = lordFaction;
 
@@ -1276,6 +1315,9 @@ static class LordJobRitualApplyOutcomePatch
 
         if (__instance.ended)
             IdeoIsolation.RemoveCompDatas(__instance);
+
+        if (__state.pushedFaction)
+            __state.pushedMap.PopFaction();
     }
 }
 

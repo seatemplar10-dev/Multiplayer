@@ -89,7 +89,9 @@ public static class FactionCreator
                 );
 
                 if (creationData.generateMap)
-                    using (MpScope.PushFaction(newFaction))
+                {
+                    FactionExtensions.PushFaction(null, newFaction, force: true);
+                    try
                     {
                         foreach (var pawn in StartingPawnUtility.StartingAndOptionalPawns)
                             pawn.ideo.SetIdeo(newFaction.ideos.PrimaryIdeo);
@@ -104,6 +106,11 @@ public static class FactionCreator
                         if (UnityData.IsInMainThread)
                             LongEventHandler.ForceExecuteToExecuteWhenFinished();
                     }
+                    finally
+                    {
+                        FactionExtensions.PopFaction();
+                    }
+                }
 
                 foreach (Map map in Find.Maps)
                     foreach (var f in Find.FactionManager.AllFactions.Where(f => f.IsPlayer))

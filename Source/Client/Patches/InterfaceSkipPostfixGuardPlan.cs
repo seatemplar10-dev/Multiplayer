@@ -26,6 +26,10 @@ namespace Multiplayer.Client.Patches
             // LoadedObjectsClearPatch keeps SharedCrossRefs (swaps the loader's directory instead of clearing); VEF's
             // AddHireablesToLoadedObjectDirectory then registers its hireables there, which later cross-references may need
             ["Verse.LoadedObjectDirectory::Clear"] = "Multiplayer substitutes the work (reviewed)",
+            // LoadPatch substitutes save loading without replaying the original; unblocks postfixes such as AlienWorlds.PostSaveLoadHook
+            ["Verse.SavedGameLoaderNow::LoadGameFromSaveFileNow"] = "Multiplayer substitutes the work (reviewed)",
+            // TickPatch substitutes the frame tick loop without replaying the original; unblocks postfixes such as ChezhouLib.Patch_ClRenderPatchSynchronization
+            ["Verse.TickManager::TickManagerUpdate"] = "Multiplayer substitutes the work (reviewed)",
         };
 
         // A mod that has a prefix AND a postfix on the same target may pair them through static state (BigAndSmall

@@ -1,11 +1,10 @@
-using System.Linq;
 using HarmonyLib;
 using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client
 {
-    // todo handle conversion to singleplayer and PostSplitOff
+    // todo handle conversion to singleplayer
 
     [HarmonyPatch(typeof(ForbidUtility), nameof(ForbidUtility.IsForbidden),
     typeof(Thing), typeof(Faction))]
@@ -95,6 +94,17 @@ namespace Multiplayer.Client
         }
     }
 
+    [HarmonyPatch(typeof(CompForbiddable), nameof(CompForbiddable.PostSplitOff))]
+    static class PostSplitOffForbidPatch
+    {
+        static bool Prefix(CompForbiddable __instance, Thing piece)
+        {
+            if (Multiplayer.Client == null) return true;
+            piece.SetForbidden(__instance.Forbidden, false);
+            return false;
+        }
+    }
+
     [HarmonyPatch(typeof(Thing), nameof(Thing.SpawnSetup))]
     static class ThingSpawnSetForbidden
     {
@@ -102,8 +112,6 @@ namespace Multiplayer.Client
         {
             if (respawningAfterLoad) return;
             if (Multiplayer.Client == null) return;
-
-            if (ThingContext.stack.Any(p => p.Item1?.def == ThingDefOf.ActiveDropPod)) return;
 
             if (__instance is ThingWithComps t && t.GetComp<CompForbiddable>() != null && !t.GetComp<CompForbiddable>().forbiddenInt)
                 map.MpComp().GetCurrentCustomFactionData().unforbidden.Add(__instance);

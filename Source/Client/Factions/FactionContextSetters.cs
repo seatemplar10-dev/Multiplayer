@@ -190,3 +190,68 @@ static class CleanupTileFactionContext
             TileFactionContext.ClearTile(parent.Tile);
     }
 }
+
+// MP-1: Push the map's owning player faction (or spectator fallback) during Map.FinalizeLoading in multifaction MP
+// so loaded buildings/things initialize under the map's owner rather than the loading client's faction.
+[HarmonyPatch(typeof(Map), nameof(Map.FinalizeLoading))]
+static class MapFinalizeLoadingFactionPatch
+{
+    [HarmonyPriority(MpPriority.MpFirst)]
+    static void Prefix(Map __instance, out bool __state)
+    {
+        __state = false;
+        if (Multiplayer.Client == null || Multiplayer.game?.gameComp is not { multifaction: true } || __instance == null)
+            return;
+
+        Faction target = __instance.ParentFaction is { IsPlayer: true }
+            ? __instance.ParentFaction
+            : Multiplayer.game?.worldComp?.spectatorFaction;
+        if (target != null && __instance.MpComp()?.factionData?.ContainsKey(target.loadID) == true)
+        {
+            __instance.PushFaction(target, force: true);
+            __state = true;
+        }
+    }
+
+    [HarmonyPriority(MpPriority.MpLast)]
+    static void Finalizer(Map __instance, bool __state)
+    {
+        if (__state)
+            __instance.PopFaction();
+    }
+}
+
+// MP-1: Push a player-owned MapParent's faction during MapParent.FinalizeLoading in multifaction MP.
+[HarmonyPatch(typeof(MapParent), nameof(MapParent.FinalizeLoading))]
+static class MapParentFinalizeLoadingFactionPatch
+{
+    struct State
+    {
+        public bool pushed;
+        public Map map;
+    }
+
+    [HarmonyPriority(MpPriority.MpFirst)]
+    static void Prefix(MapParent __instance, out State __state)
+    {
+        __state = default;
+        if (Multiplayer.Client == null || Multiplayer.game?.gameComp is not { multifaction: true })
+            return;
+        if (__instance?.Faction is not { IsPlayer: true } faction)
+            return;
+
+        var map = __instance.Map;
+        if (map == null || map.MpComp()?.factionData?.ContainsKey(faction.loadID) == true)
+        {
+            map.PushFaction(faction, force: true);
+            __state = new State { pushed = true, map = map };
+        }
+    }
+
+    [HarmonyPriority(MpPriority.MpLast)]
+    static void Finalizer(State __state)
+    {
+        if (__state.pushed)
+            __state.map.PopFaction();
+    }
+}

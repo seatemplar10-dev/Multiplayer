@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Multiplayer.Client.Factions;
+using Multiplayer.Client.Util;
 using Multiplayer.Common;
 using RimWorld;
 using RimWorld.Planet;
@@ -382,7 +383,18 @@ namespace Multiplayer.Client.Comp
             {
                 if (part.GetType().GetField("mapParent")?.GetValue(part) is MapParent { Map: not null } mapParent)
                 {
-                    var mapAsyncTimeComp = mapParent.Map.IsPlayerHome ? mapParent.Map.AsyncTime() : null;
+                    bool isPlayerHome;
+                    if (mapParent.Faction is { IsPlayer: true })
+                    {
+                        using (MpScope.PushFaction(mapParent.Faction))
+                            isPlayerHome = mapParent.Map.IsPlayerHome;
+                    }
+                    else
+                    {
+                        isPlayerHome = mapParent.Map.IsPlayerHome;
+                    }
+
+                    var mapAsyncTimeComp = isPlayerHome ? mapParent.Map.AsyncTime() : null;
                     if (mapAsyncTimeComp != null) return mapAsyncTimeComp;
                 }
             }
