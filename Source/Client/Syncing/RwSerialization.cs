@@ -116,6 +116,7 @@ public static class RwSerialization
         CompSerialization.Init();
         ApiSerialization.Init();
         DefSerialization.Init();
+        Util.TypeCache.MarkSerializationSynced();
     }
 
     internal static T GetAnyParent<T>(Thing thing) where T : class

@@ -14,6 +14,8 @@ namespace Multiplayer.Client
 
         public static void Init()
         {
+            hashableType.Clear();
+            methodCache.Clear();
             DefTypes = TypeCache.AllSubclassesNonAbstractOrdered(typeof(Def));
 
             foreach (var defType in DefTypes)

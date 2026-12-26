@@ -107,4 +107,28 @@ namespace Multiplayer.Client
             return !TypeCache.typeByFullName.TryGetValue(name, out __result) && !TypeCache.typeByName.TryGetValue(name, out __result);
         }
     }
+
+    // Keep TypeCache synchronized whenever RimWorld or a late-loading mod (World Tech Level,
+    // Geological Landforms, Map Preview, MPCompat) clears GenTypes after loading extra assemblies.
+    [EarlyPatch]
+    [HarmonyPatch(typeof(GenTypes), nameof(GenTypes.ClearCache))]
+    static class GenTypesClearCachePatch
+    {
+        static void Postfix()
+        {
+            TypeCache.Refresh();
+        }
+    }
+
+    // Refresh GenTypes, TypeCache, and Comp/Api/Def serialization lists once CreateModClasses()
+    // completes and before LoadModXML() / ParseAndProcessXML() resolve mod types.
+    [EarlyPatch]
+    [HarmonyPatch(typeof(LoadedModManager), nameof(LoadedModManager.LoadModXML), [typeof(bool)])]
+    static class LoadedModManagerLoadModXmlPatch
+    {
+        static void Prefix()
+        {
+            TypeCache.RefreshAfterModConstructors();
+        }
+    }
 }
