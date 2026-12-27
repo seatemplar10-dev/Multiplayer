@@ -10,6 +10,7 @@ namespace Multiplayer.Common
         public void HandleWorldReady(ByteReader data)
         {
             Player.UpdateStatus(PlayerStatus.Playing);
+            Server.worldData.OnPostSettlePlayerReady(Player.id);
         }
 
         [PacketHandler(Packets.Client_RequestRejoin)]
@@ -19,7 +20,10 @@ namespace Multiplayer.Common
             Player.currentMapId = -1;
             Player.hasReportedCurrentMap = false;
             // FIXES row 438: a rejoin (Try resync) keeps Playing/Desynced otherwise; Simulating makes the hold count it until Client_WorldReady
-            if (!MultiplayerServer.rejoinHoldOff && !Player.IsHost && !Player.IsArbiter) Player.UpdateStatus(PlayerStatus.Simulating);
+            if ((!MultiplayerServer.rejoinHoldOff && !Player.IsHost && !Player.IsArbiter) ||
+                (Player.IsArbiter && Server.worldData.IsPendingPostSettleResync(Player.id)))
+                Player.UpdateStatus(PlayerStatus.Simulating);
+            Server.worldData.OnPostSettlePlayerRejoinRequested(Player.id);
             connection.ChangeState(ConnectionStateEnum.ServerLoading);
         }
 
@@ -107,9 +111,48 @@ namespace Multiplayer.Common
         [PacketHandler(Packets.Client_WorldDataUpload, allowFragmented: true)]
         public void HandleWorldDataUpload(ByteReader data)
         {
-            // On standalone, accept from any playing client; otherwise only host/arbiter
-            if (!Server.IsStandaloneServer && (Server.ArbiterPlaying ? !Player.IsArbiter : !Player.IsHost))
-                return;
+            bool hasHostUploadToken = false;
+            long hostUploadToken = 0;
+            if (!Server.IsStandaloneServer && Player.IsHost && Server.worldData.UseHostPostSettleSnapshotToken)
+                hasHostUploadToken = Server.worldData.TryDequeueLocalHostWorldUploadToken(out hostUploadToken);
+
+            // On standalone, accept from any playing client; during post-Settle resync, accept host only even when arbiter is playing; otherwise host/arbiter
+            if (!Server.IsStandaloneServer)
+            {
+                if (Server.worldData.IsWaitingForPostSettleSnapshot)
+                {
+                    if (!Player.IsHost)
+                    {
+                        data.Seek(data.Length);
+                        return;
+                    }
+
+                    if (Server.worldData.UseHostPostSettleSnapshotToken &&
+                        (!hasHostUploadToken || hostUploadToken != Server.worldData.CurrentPostSettleSnapshotToken))
+                    {
+                        ServerLog.Log($"Ignoring stale host world data upload while waiting for post-Settle snapshot (gotToken={(hasHostUploadToken ? hostUploadToken : -1)}, expected={Server.worldData.CurrentPostSettleSnapshotToken})");
+                        data.Seek(data.Length);
+                        return;
+                    }
+                }
+                else if (Server.worldData.PostSettlePhase == PostSettleResyncPhase.WaitingForClients)
+                {
+                    ServerLog.Log($"Ignoring world data upload from {Player.Username} while waiting for post-Settle clients to rejoin");
+                    data.Seek(data.Length);
+                    return;
+                }
+                else if (Server.ArbiterPlaying ? !Player.IsArbiter : !Player.IsHost)
+                {
+                    data.Seek(data.Length);
+                    return;
+                }
+                else if (Player.IsHost && Server.worldData.UseHostPostSettleSnapshotToken && hasHostUploadToken && hostUploadToken > 0)
+                {
+                    ServerLog.Log($"Ignoring expired post-Settle host upload (token={hostUploadToken}) after resync returned to Idle");
+                    data.Seek(data.Length);
+                    return;
+                }
+            }
 
             ServerLog.Detail($"Got world upload {data.Left}");
 
@@ -214,6 +257,8 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleDesyncCheck(ClientSyncInfoPacket packet)
         {
+            if (Server.worldData.IsPostSettleResyncActive) return;
+
             var arbiter = Server.ArbiterPlaying;
             if (arbiter ? !Player.IsArbiter : !Player.IsHost) return; // policy
 
@@ -238,6 +283,15 @@ namespace Multiplayer.Common
         [TypedPacketHandler]
         public void HandleAutosaving(ClientAutosavingPacket packet)
         {
+            if (packet.reason == JoinPointRequestReason.PostSettleResync)
+            {
+                ServerLog.Detail(
+                    $"Received Client_Autosaving from {Player.Username}, standalone={Server.IsStandaloneServer}, " +
+                    $"isHost={Player.IsHost}, reason={packet.reason}");
+                Server.worldData.TryStartPostSettleResync(Player, Server.ElapsedMs);
+                return;
+            }
+
             var forceJoinPoint = packet.reason == JoinPointRequestReason.Save;
 
             ServerLog.Detail(

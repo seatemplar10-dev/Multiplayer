@@ -64,6 +64,7 @@ namespace Multiplayer.Client
             localServer.hostUsername = Multiplayer.username;
             localServer.worldData.hostFactionId = Faction.OfPlayer.loadID;
             localServer.worldData.spectatorFactionId = Multiplayer.WorldComp.spectatorFaction.loadID;
+            localServer.worldData.UseHostPostSettleSnapshotToken = true;
 
             if (fromReplay)
             {

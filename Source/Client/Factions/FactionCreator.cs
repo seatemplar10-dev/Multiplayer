@@ -48,6 +48,10 @@ public static class FactionCreator
 
         LongEventHandler.QueueLongEvent(() =>
         {
+            if (Current.ProgramState != ProgramState.Playing || Current.Game == null ||
+                Multiplayer.Client == null || Multiplayer.Client.State != ConnectionStateEnum.ClientPlaying)
+                return;
+
             var scenario = creationData.scenarioDef?.scenario ?? Current.Game.Scenario;
             // Fold 2 (FIXES row 258, Guard 41, M2): if a join point cleared pawnStore after the pawn page,
             // abort cleanly on every PC before pushing faction or mutating world state.
@@ -69,80 +73,99 @@ public static class FactionCreator
             Map newMap = null;
             Faction newFaction;
 
-            // 1.7 lab, FIXES row 170 (runs FA3 / FA4): this long event runs outside any command context, i.e. in each PC's OWN faction
-            // context (row 153), and MpScope.PushFaction only sets Faction.OfPlayer, not the faction's world data (research, policies,
-            // history, storyteller: MultiplayerWorldComp.SetFaction). So InitNewGame's starting research went into each PC's own research
-            // manager, and a FactionRepeater pop inside the scope could leave a PC's world data on the new faction after it (FA4: faction
-            // 69's research progress in another insertion order on host and arbiter). The whole body now runs under ONE fixed faction with
-            // its world data (the first real player faction: the same on every PC), the new faction's game init under a full push of the
-            // new faction, and both are popped (world data back to this PC's own faction) before the issuer switches to the new faction.
-            FactionExtensions.PushFaction(null, FixedContextFaction(), force: true);
             try
             {
-                PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
-
-                newFaction = NewFactionWithIdeo(
-                    creationData.factionName,
-                    creationData.factionColor,
-                    scenario.playerFaction.factionDef,
-                    creationData.chooseIdeoInfo
-                );
-
-                if (creationData.generateMap)
+                // 1.7 lab, FIXES row 170 (runs FA3 / FA4): this long event runs outside any command context, i.e. in each PC's OWN faction
+                // context (row 153), and MpScope.PushFaction only sets Faction.OfPlayer, not the faction's world data (research, policies,
+                // history, storyteller: MultiplayerWorldComp.SetFaction). So InitNewGame's starting research went into each PC's own research
+                // manager, and a FactionRepeater pop inside the scope could leave a PC's world data on the new faction after it (FA4: faction
+                // 69's research progress in another insertion order on host and arbiter). The whole body now runs under ONE fixed faction with
+                // its world data (the first real player faction: the same on every PC), the new faction's game init under a full push of the
+                // new faction, and both are popped (world data back to this PC's own faction) before the issuer switches to the new faction.
+                FactionExtensions.PushFaction(null, FixedContextFaction(), force: true);
+                try
                 {
+                    PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
+
+                    newFaction = NewFactionWithIdeo(
+                        creationData.factionName,
+                        creationData.factionColor,
+                        scenario.playerFaction.factionDef,
+                        creationData.chooseIdeoInfo
+                    );
+
+                    if (creationData.generateMap)
+                    {
+                        FactionExtensions.PushFaction(null, newFaction, force: true);
+                        try
+                        {
+                            foreach (var pawn in StartingPawnUtility.StartingAndOptionalPawns)
+                                pawn.ideo.SetIdeo(newFaction.ideos.PrimaryIdeo);
+
+                            newMap = GenerateNewMap(creationData.startingTile, scenario, creationData.setupNextMapFromTickZero, creationData.customXenotypes);
+
+                            // 1.7 lab (FIXES row 190, runs MF6 / MF7): mods queue map spawns with LongEventHandler.ExecuteWhenFinished during
+                            // generation (VEF's GenerateMap postfix -> DoMapSpawns). Vanilla runs them after this event has ended, when
+                            // Multiplayer.InInterface is true, so their things got ids from each PC's local counter (UniqueIdsPatch: a truck
+                            // wreck was -4 on the host, -111 on the joiner) = a shared-list split on the new map. Run them here, still inside
+                            // the event, where ids come from the synced UniqueIDsManager. Main thread only: the actions may touch graphics.
+                            if (UnityData.IsInMainThread)
+                                LongEventHandler.ForceExecuteToExecuteWhenFinished();
+                        }
+                        finally
+                        {
+                            FactionExtensions.PopFaction();
+                        }
+                    }
+
+                    foreach (Map map in Find.Maps)
+                        foreach (var f in Find.FactionManager.AllFactions.Where(f => f.IsPlayer))
+                            map.attackTargetsCache.Notify_FactionHostilityChanged(f, newFaction);
+
                     FactionExtensions.PushFaction(null, newFaction, force: true);
                     try
                     {
-                        foreach (var pawn in StartingPawnUtility.StartingAndOptionalPawns)
-                            pawn.ideo.SetIdeo(newFaction.ideos.PrimaryIdeo);
-
-                        newMap = GenerateNewMap(creationData.startingTile, scenario, creationData.setupNextMapFromTickZero, creationData.customXenotypes);
-
-                        // 1.7 lab (FIXES row 190, runs MF6 / MF7): mods queue map spawns with LongEventHandler.ExecuteWhenFinished during
-                        // generation (VEF's GenerateMap postfix -> DoMapSpawns). Vanilla runs them after this event has ended, when
-                        // Multiplayer.InInterface is true, so their things got ids from each PC's local counter (UniqueIdsPatch: a truck
-                        // wreck was -4 on the host, -111 on the joiner) = a shared-list split on the new map. Run them here, still inside
-                        // the event, where ids come from the synced UniqueIDsManager. Main thread only: the actions may touch graphics.
-                        if (UnityData.IsInMainThread)
-                            LongEventHandler.ForceExecuteToExecuteWhenFinished();
+                        InitNewGame(scenario);
                     }
                     finally
                     {
                         FactionExtensions.PopFaction();
                     }
                 }
-
-                foreach (Map map in Find.Maps)
-                    foreach (var f in Find.FactionManager.AllFactions.Where(f => f.IsPlayer))
-                        map.attackTargetsCache.Notify_FactionHostilityChanged(f, newFaction);
-
-                FactionExtensions.PushFaction(null, newFaction, force: true);
-                try
-                {
-                    InitNewGame(scenario);
-                }
                 finally
                 {
                     FactionExtensions.PopFaction();
                 }
+
+                if (executingOnlyOnIssuer)
+                {
+                    ClearPortraitCacheFromPawnConfigPage();
+
+                    Current.Game.CurrentMap = newMap;
+
+                    Multiplayer.game.ChangeRealPlayerFaction(newFaction);
+
+                    InitLocalVisuals(scenario, newMap);
+
+                    // todo setting faction of self
+                    if (Multiplayer.Client is { State: ConnectionStateEnum.ClientPlaying })
+                        Multiplayer.Client.Send(new ClientSetFactionPacket(Multiplayer.session.playerId, newFaction.loadID));
+                }
+
+                if (creationData.generateMap && newMap != null &&
+                    Multiplayer.LocalServer != null && !Multiplayer.arbiterInstance && !Multiplayer.IsReplay &&
+                    !TickPatch.Simulating && Multiplayer.Client is { State: ConnectionStateEnum.ClientPlaying })
+                {
+                    if (!executingOnlyOnIssuer)
+                        Multiplayer.Client.Send(new ClientSetFactionPacket(playerId, newFaction.loadID));
+
+                    Autosaving.SendAutosavingRequest(JoinPointRequestReason.PostSettleResync);
+                }
             }
             finally
             {
-                FactionExtensions.PopFaction();
-            }
-
-            if (executingOnlyOnIssuer)
-            {
-                ClearPortraitCacheFromPawnConfigPage();
-
-                Current.Game.CurrentMap = newMap;
-
-                Multiplayer.game.ChangeRealPlayerFaction(newFaction);
-
-                InitLocalVisuals(scenario, newMap);
-
-                // todo setting faction of self
-                Multiplayer.Client.Send(new ClientSetFactionPacket(Multiplayer.session.playerId, newFaction.loadID));
+                if (Current.Game != null)
+                    Current.Game.InitData = null;
             }
         }, "GeneratingMap", doAsynchronously: true, GameAndMapInitExceptionHandlers.ErrorWhileGeneratingMap);
     }
@@ -172,6 +195,8 @@ public static class FactionCreator
         try
         {
             Patches.UniqueIdsPatch.useLocalIdsOverride = true;
+            if (Current.Game?.InitData != null)
+                Current.Game.InitData.startedFromEntry = true;
             PostGameStart(scenario, onlyVisualScenParts);
         }
         finally
@@ -316,12 +341,18 @@ public static class FactionCreator
 
     private static void PrepareGameInitData(int sessionId, Scenario scenario, bool self, List<ThingDefCount> startingPossessions)
     {
-        // Fold 2 (FIXES row 258, Guard 40): if a join point reloaded the game and cleared Current.Game.InitData
-        // on the issuer too, take the non-issuer initialization path instead of throwing NRE.
-        if (!self || (Current.Game.InitData == null && !LabOff.Row(258)))
+        if (!LabOff.Row(258))
         {
-            if (self)
-                MpLog.Warn("Multiplayer: Settle join point guard 40 (FIXES row 258): this PC issued the Settle, but a join point reloaded the game and dropped its page data; taking the other PCs' path");
+            // Construct an identical fresh GameInitData on every PC (issuer and non-issuer) so map generation
+            // and InitNewGame never depend on client-only Settle page state (and survive join-point reloads).
+            Current.Game.InitData = new GameInitData()
+            {
+                startingPawnCount = GetStartingPawnsCountForScenario(scenario),
+                gameToLoad = preventSpecialCalculationPathInGenTicksTicksAbs
+            };
+        }
+        else if (!self)
+        {
             Current.Game.InitData = new GameInitData()
             {
                 startingPawnCount = GetStartingPawnsCountForScenario(scenario),

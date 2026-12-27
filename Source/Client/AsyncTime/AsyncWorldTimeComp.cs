@@ -239,10 +239,17 @@ public class AsyncWorldTimeComp : IExposable, ITickable
                 if (!LabOff.Row(124))
                     Multiplayer.game?.mapComps.Do(m => m.autosaveCounter = 0);
 
+                bool hostOnlySnapshot = data.Left > 0 && data.ReadBool();
+                if (hostOnlySnapshot && !Multiplayer.IsReplay && (Multiplayer.LocalServer == null || Multiplayer.arbiterInstance))
+                    return;
+
                 if (Multiplayer.session?.ConnectedToStandaloneServer == true && !TickPatch.currentExecutingCmdIssuedBySelf)
                     return;
 
-                LongEventHandler.QueueLongEvent(CreateJoinPointAndSendIfHost, "MpCreatingJoinPoint", false, null);
+                if (hostOnlySnapshot)
+                    LongEventHandler.QueueLongEvent(CreateHostOnlyJoinPointAndSend, "MpCreatingJoinPoint", false, null);
+                else
+                    LongEventHandler.QueueLongEvent(CreateJoinPointAndSendIfHost, "MpCreatingJoinPoint", false, null);
             }
 
             if (cmdType == CommandType.InitPlayerData)
@@ -299,8 +306,16 @@ public class AsyncWorldTimeComp : IExposable, ITickable
         }
     }
 
-    private static void CreateJoinPointAndSendIfHost()
+    private static void CreateJoinPointAndSendIfHost() => CreateJoinPointAndSendIfHost(hostOnlySnapshot: false);
+
+    private static void CreateHostOnlyJoinPointAndSend() => CreateJoinPointAndSendIfHost(hostOnlySnapshot: true);
+
+    private static void CreateJoinPointAndSendIfHost(bool hostOnlySnapshot)
     {
+        long postSettleToken = hostOnlySnapshot && Multiplayer.LocalServer != null && !Multiplayer.arbiterInstance
+            ? Multiplayer.LocalServer.worldData.CurrentPostSettleSnapshotToken
+            : 0;
+
         Multiplayer.session.dataSnapshot = SaveLoad.SaveReloadAndCreateSnapshot(
             Multiplayer.GameComp.multifaction,
             ReloadOptimizationMode.ForJoinPointSnapshot
@@ -321,8 +336,13 @@ public class AsyncWorldTimeComp : IExposable, ITickable
             }
             else if (Multiplayer.LocalServer != null || Multiplayer.arbiterInstance)
             {
-                // Hosted: only host/arbiter uploads world data
-                SaveLoad.SendGameData(Multiplayer.session.dataSnapshot, true);
+                // Hosted: only host/arbiter uploads world data. Skip normal (pre-Settle) host uploads if post-Settle
+                // resync has already moved past Idle so a stale snapshot cannot complete WaitingForSnapshot.
+                if (!hostOnlySnapshot && Multiplayer.LocalServer != null && !Multiplayer.arbiterInstance &&
+                    Multiplayer.LocalServer.worldData.PostSettlePhase != PostSettleResyncPhase.Idle)
+                    return;
+
+                SaveLoad.SendGameData(Multiplayer.session.dataSnapshot, true, postSettleToken, hostOnlySnapshot);
             }
         }
     }

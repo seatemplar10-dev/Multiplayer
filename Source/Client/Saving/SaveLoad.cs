@@ -299,14 +299,21 @@ namespace Multiplayer.Client
             );
         }
 
-        public static void SendGameData(GameDataSnapshot snapshot, bool async)
+        private static long sendGameDataGen;
+
+        public static void SendGameData(GameDataSnapshot snapshot, bool async, long postSettleSnapshotToken = 0, bool hostOnlySnapshot = false)
         {
+            long gen = Interlocked.Increment(ref sendGameDataGen);
             var mapsData = new Dictionary<int, byte[]>(snapshot.MapData);
             var gameData = snapshot.GameData;
             var sessionData = snapshot.SessionData;
 
             void Send()
             {
+                var localWorldData = !Multiplayer.arbiterInstance ? Multiplayer.LocalServer?.worldData : null;
+                if (!SnapshotUploadGate.ShouldSend(gen, Volatile.Read(ref sendGameDataGen), postSettleSnapshotToken, hostOnlySnapshot, localWorldData))
+                    return;
+
                 var writer = new ByteWriter();
 
                 writer.WriteInt32(mapsData.Count);
@@ -321,7 +328,27 @@ namespace Multiplayer.Client
 
                 byte[] data = writer.ToArray();
 
-                OnMainThread.Enqueue(() => Multiplayer.Client?.SendFragmented(Packets.Client_WorldDataUpload, data));
+                OnMainThread.Enqueue(() =>
+                {
+                    var client = Multiplayer.Client;
+                    if (client == null || client.State != ConnectionStateEnum.ClientPlaying)
+                        return;
+
+                    var mainLocalWorldData = !Multiplayer.arbiterInstance ? Multiplayer.LocalServer?.worldData : null;
+                    if (!SnapshotUploadGate.ShouldSend(gen, Volatile.Read(ref sendGameDataGen), postSettleSnapshotToken, hostOnlySnapshot, mainLocalWorldData))
+                        return;
+
+                    if ((long)data.Length + 8 > ConnectionBase.MaxFragmentPacketTotalSize)
+                    {
+                        Log.Error($"Multiplayer: world data upload too large to send ({(long)data.Length + 8} > {ConnectionBase.MaxFragmentPacketTotalSize}); skipping upload");
+                        return;
+                    }
+
+                    if (mainLocalWorldData != null)
+                        mainLocalWorldData.RecordLocalHostWorldUploadEnqueued(hostOnlySnapshot ? postSettleSnapshotToken : 0);
+
+                    client.SendFragmented(Packets.Client_WorldDataUpload, data);
+                });
             };
 
             if (async)

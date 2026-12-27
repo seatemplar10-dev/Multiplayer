@@ -262,8 +262,15 @@ namespace Multiplayer.Client
 
             if (Session.playerId == playerId)
             {
-                Multiplayer.game.ChangeRealPlayerFaction(factionId);
                 Session.myFactionId = factionId;
+                var targetFaction = Find.FactionManager?.GetById(factionId);
+                if (targetFaction == null)
+                {
+                    ServerLog.Log($"SetFaction: faction {factionId} not present yet on local client; deferring faction switch until loaded");
+                    return;
+                }
+
+                Multiplayer.game?.ChangeRealPlayerFaction(targetFaction);
                 var faction = Multiplayer.RealPlayerFaction;
                 if (!Multiplayer.IsReplay && Current.Game != null && Current.Game.currentMapIndex < 0
                     && faction != null && faction.IsPlayer && faction != Multiplayer.WorldComp?.spectatorFaction)

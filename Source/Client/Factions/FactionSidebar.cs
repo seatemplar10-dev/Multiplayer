@@ -402,7 +402,7 @@ namespace Multiplayer.Client
             {
                 Current.programStateInt = prevState;
                 // FIXES rows 236/237: the commands are sent; the synced event must find this PC's game as every other PC has it.
-                RestoreGameStateAfterPages();
+                RestoreGameStateAfterPages(keepInitDataForLabOff258: true);
             }
         }
 
@@ -419,19 +419,19 @@ namespace Multiplayer.Client
             customXenotypesBeforePages ??= Current.Game.customXenotypeDatabase?.customXenotypes?.ToList();
         }
 
-        internal static void RestoreGameStateAfterPages()
+        internal static void RestoreGameStateAfterPages(bool keepInitDataForLabOff258 = false)
         {
             if (gameScenarioBeforePages != null)
             {
                 // Lab switch (row 236 only): off = the scenario stays replaced, as before the fix. The xenotype part below is row 237, switched by LabOff.Row(237).
-                if (!LabOff.Row(236))
+                if (!LabOff.Row(236) && Current.Game != null)
                     Current.Game.Scenario = gameScenarioBeforePages;
                 gameScenarioBeforePages = null;
             }
 
             if (customXenotypesBeforePages != null)
             {
-                var list = Current.Game.customXenotypeDatabase?.customXenotypes;
+                var list = Current.Game?.customXenotypeDatabase?.customXenotypes;
                 // Lab switch (row 237 only): off = the custom xenotype list stays as the pages left it, as before the fix.
                 if (list != null && !LabOff.Row(237))
                 {
@@ -440,6 +440,9 @@ namespace Multiplayer.Client
                 }
                 customXenotypesBeforePages = null;
             }
+
+            if (Current.Game != null && !(keepInitDataForLabOff258 && LabOff.Row(258)))
+                Current.Game.InitData = null;
         }
 
         private static void OpenScenarioChooser()
@@ -458,6 +461,9 @@ namespace Multiplayer.Client
         }
         private static void OpenConfigurationPages()
         {
+            if (Current.ProgramState != ProgramState.Playing || Current.Game == null || Multiplayer.Client == null || Multiplayer.reloading || TickPatch.Simulating)
+                return;
+
             var gameConfigurationPages = new List<Page>();
             Page_ChooseIdeo_Multifaction ideologyConfigPage = null;
             Page_ConfigureStartingPawns pawnConfigPage = null;
@@ -517,6 +523,9 @@ namespace Multiplayer.Client
         }
         private static bool FactionCreationCanBeStarted()
         {
+            if (Current.ProgramState != ProgramState.Playing || Current.Game == null || Multiplayer.Client == null || Multiplayer.reloading || TickPatch.Simulating)
+                return false;
+
             var tileError = new StringBuilder();
 
             if (string.IsNullOrWhiteSpace(factionNameTextField))

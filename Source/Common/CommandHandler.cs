@@ -26,6 +26,10 @@ namespace Multiplayer.Common
                 if (debugCmd && !CanUseDevMode(sourcePlayer))
                     return;
 
+                if (cmdType is CommandType.MapTimeSpeed or CommandType.GlobalTimeSpeed or CommandType.TimeSpeedVote &&
+                    server.worldData.IsPostSettleResyncActive)
+                    return;
+
                 bool hostOnly = cmdType == CommandType.Sync && server.InitData!.HostOnlySyncCmds.Contains(BitConverter.ToInt32(data, 0));
                 if (hostOnly && !sourcePlayer.IsHost)
                     return;

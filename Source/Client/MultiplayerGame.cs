@@ -118,11 +118,14 @@ namespace Multiplayer.Client
 
         public void ChangeRealPlayerFaction(int newFaction)
         {
-            ChangeRealPlayerFaction(Find.FactionManager.GetById(newFaction));
+            ChangeRealPlayerFaction(Find.FactionManager?.GetById(newFaction));
         }
 
         public void ChangeRealPlayerFaction(Faction newFaction, bool regenMapDrawers = true)
         {
+            if (newFaction == null)
+                return;
+
             myFaction = newFaction;
             FactionContext.Set(newFaction);
             worldComp.SetFaction(newFaction);

@@ -7,6 +7,7 @@ namespace Multiplayer.Client.Factions
     {
         Faction _temporaryFactionForPawnCreation;
         Scenario _scenario;
+        bool _submitted;
 
         public override void PreOpen()
         {
@@ -26,11 +27,12 @@ namespace Multiplayer.Client.Factions
 
             // FIXES rows 236/237: closed without sending (DoCreateFaction restores on Next); "Back" reopens the ideology page first.
             if (!Find.WindowStack.IsOpen<Page_ChooseIdeo_Multifaction>())
-                FactionSidebar.RestoreGameStateAfterPages();
+                FactionSidebar.RestoreGameStateAfterPages(keepInitDataForLabOff258: _submitted);
         }
 
         public override void DoNext()
         {
+            _submitted = true;
             CleanUpTemporaryFaction();
 
             base.DoNext();
@@ -49,7 +51,8 @@ namespace Multiplayer.Client.Factions
                         if (pawn != null && pawn.Faction == _temporaryFactionForPawnCreation)
                             pawn.SetFactionDirect(null);
 
-                Current.Game.InitData.playerFaction = null;
+                if (Current.Game?.InitData != null)
+                    Current.Game.InitData.playerFaction = null;
                 _temporaryFactionForPawnCreation = null;
                 return;
             }
@@ -57,7 +60,8 @@ namespace Multiplayer.Client.Factions
             Find.FactionManager.Remove(_temporaryFactionForPawnCreation);
             Find.FactionManager.toRemove.Remove(_temporaryFactionForPawnCreation);
 
-            Current.Game.InitData.playerFaction = null;
+            if (Current.Game?.InitData != null)
+                Current.Game.InitData.playerFaction = null;
             _temporaryFactionForPawnCreation = null;
         }
 
@@ -86,17 +90,18 @@ namespace Multiplayer.Client.Factions
 
         private void GeneratePawnsForConfigurePage()
         {
+            if (Current.Game?.InitData == null)
+                return;
+
             var prevProgramState = Current.programStateInt;
-            SetEntryProgramStateForCorrectPawnCreation();
-
-            Current.Game.InitData.playerFaction = _temporaryFactionForPawnCreation;
-
             try
             {
+                SetEntryProgramStateForCorrectPawnCreation();
+                Current.Game.InitData.playerFaction = _temporaryFactionForPawnCreation;
                 GeneratingPawns();
             }
             finally
-            {       
+            {
                 Current.programStateInt = prevProgramState;
             }
         }

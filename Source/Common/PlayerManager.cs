@@ -77,6 +77,8 @@ namespace Multiplayer.Common
                 ServerLog.Log("Aborted join point creation because no players remain.");
             }
 
+            server.worldData.OnPostSettlePlayerDisconnected(player);
+
             if (player.hasJoined)
             {
                 // Send PlayerCount command to remove the player from their last known map
@@ -130,7 +132,8 @@ namespace Multiplayer.Common
             if (server.settings.pauseOnDesync)
                 server.commands.PauseAll();
 
-            if (server.settings.autoJoinPoint.HasFlag(AutoJoinPointFlags.Desync))
+            if (server.settings.autoJoinPoint.HasFlag(AutoJoinPointFlags.Desync) &&
+                !server.worldData.IsPostSettleResyncActive)
                 server.worldData.TryStartJoinPointCreation(true);
         }
 

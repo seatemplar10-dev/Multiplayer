@@ -75,12 +75,18 @@ namespace Multiplayer.Common
         public const int MaxExtrapolatedTicksBehind = 300;
         public const long PauseLogIntervalMs = 5000;
 
+        private readonly Stopwatch pauseLogWatch = Stopwatch.StartNew();
+        internal Func<long>? elapsedMsProvider;
+        internal long ElapsedMs => elapsedMsProvider?.Invoke() ?? pauseLogWatch.ElapsedMilliseconds;
+
         internal bool ShouldPauseForPlayers(List<ServerPlayer> playersBehind, out List<ServerPlayer>? joinersHold)
         {
             playersBehind.Clear();
             playersBehind.AddRange(PlayingIngamePlayers.Where(p => p.ExtrapolatedTicksBehind > MaxExtrapolatedTicksBehind));
             joinersHold = rejoinHoldOff ? null : SimulatingJoiners.ToList();
-            return playersBehind.Count > 0 || (joinersHold != null && joinersHold.Count > 0);
+            return playersBehind.Count > 0 ||
+                   (joinersHold != null && joinersHold.Count > 0) ||
+                   worldData.ShouldHoldGameTimerForPostSettleResync;
         }
 
         internal struct PauseLogThrottle
@@ -136,7 +142,6 @@ namespace Multiplayer.Common
 
             Stopwatch time = Stopwatch.StartNew();
             Stopwatch tickTime = Stopwatch.StartNew();
-            Stopwatch pauseLogWatch = Stopwatch.StartNew();
             PauseLogThrottle pauseLogThrottle = new();
             double realTime = 0;
 
@@ -152,6 +157,7 @@ namespace Multiplayer.Common
                     tickTime.Restart();
 
                     freezeManager.Tick();
+                    worldData.TickPostSettleResync(ElapsedMs);
                     queue.RunQueue(ServerLog.Error);
                     netManagers.ForEach(manager => manager.Tick());
                     TickNet();
@@ -161,22 +167,25 @@ namespace Multiplayer.Common
                     {
                         var pausedByPlayers = ShouldPauseForPlayers(playersBehind, out var joinersHold);
                         var holdJoiners = joinersHold != null && joinersHold.Count > 0;
+                        var holdPostSettle = worldData.ShouldHoldGameTimerForPostSettleResync;
                         if (!freezeManager.Frozen &&
                             PlayingPlayers.Any(p => p.ExtrapolatedTicksBehind < 40) &&
                             !pausedByPlayers)
                         {
                             gameTimer++;
                             sentCmdsSnapshot = commands.SentCmds;
-                            pauseLogThrottle.NextLog(null, pauseLogWatch.ElapsedMilliseconds);
+                            pauseLogThrottle.NextLog(null, ElapsedMs);
                         }
                         else
                         {
-                            string? pauseMsg = holdJoiners
-                                ? $"Simulation paused because some players are still loading or catching up: {joinersHold!.Join(p => p.Username)}"
-                                : playersBehind.Any()
-                                    ? $"Simulation paused because some players are too far behind: {playersBehind.Join(p => $"{p.Username}")}"
-                                    : null;
-                            if (pauseLogThrottle.NextLog(pauseMsg, pauseLogWatch.ElapsedMilliseconds) is { } logMsg)
+                            string? pauseMsg = holdPostSettle
+                                ? $"Simulation paused while waiting for post-Settle resync: {worldData.PendingPostSettleResyncPlayers.Join(p => p.Username)}"
+                                : holdJoiners
+                                    ? $"Simulation paused because some players are still loading or catching up: {joinersHold!.Join(p => p.Username)}"
+                                    : playersBehind.Any()
+                                        ? $"Simulation paused because some players are too far behind: {playersBehind.Join(p => $"{p.Username}")}"
+                                        : null;
+                            if (pauseLogThrottle.NextLog(pauseMsg, ElapsedMs) is { } logMsg)
                                 ServerLog.Log(logMsg);
                         }
 

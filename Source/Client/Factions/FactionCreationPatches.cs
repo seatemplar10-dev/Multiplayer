@@ -7,31 +7,43 @@ namespace Multiplayer.Client.Factions;
 [HarmonyPatch(typeof(Page_ConfigureStartingPawns), nameof(Page_ConfigureStartingPawns.DoWindowContents))]
 static class ConfigureStartingPawns_DoWindowContents_Patch
 {
-    static void Prefix(ref ProgramState __state)
+    static void Prefix(Page_ConfigureStartingPawns __instance, ref ProgramState? __state)
     {
-        __state = Current.ProgramState;
-        Current.programStateInt = ProgramState.Entry;
+        if (Multiplayer.Client != null &&
+            __instance is Page_ConfigureStartingPawns_Multifaction &&
+            Current.ProgramState == ProgramState.Playing)
+        {
+            __state = Current.ProgramState;
+            Current.programStateInt = ProgramState.Entry;
+        }
     }
 
-    static void Finalizer(ProgramState __state)
+    static void Finalizer(ProgramState? __state)
     {
-        Current.programStateInt = __state;
+        if (__state.HasValue)
+            Current.programStateInt = __state.Value;
     }
 }
 
 [HarmonyPatch(typeof(StartingPawnUtility), nameof(StartingPawnUtility.RandomizePawn))]
 static class StartingPawnUtility_RandomizePawn_Patch
 {
-    static void Prefix(ref ProgramState __state)
+    static void Prefix(ref ProgramState? __state)
     {
         // todo is this compatible with 1.5's "Create new wanderers?"
-        __state = Current.ProgramState;
-        Current.programStateInt = ProgramState.Entry;
+        if (Multiplayer.Client != null &&
+            Current.ProgramState == ProgramState.Playing &&
+            Find.WindowStack?.IsOpen<Page_ConfigureStartingPawns_Multifaction>() == true)
+        {
+            __state = Current.ProgramState;
+            Current.programStateInt = ProgramState.Entry;
+        }
     }
 
-    static void Finalizer(ProgramState __state)
+    static void Finalizer(ProgramState? __state)
     {
-        Current.programStateInt = __state;
+        if (__state.HasValue)
+            Current.programStateInt = __state.Value;
     }
 }
 
