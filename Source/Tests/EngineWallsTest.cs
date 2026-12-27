@@ -33,24 +33,31 @@ public class EngineWallsTest
     [Test]
     public void Wall1B_WealthForceRecount_PositiveSimulationGate()
     {
-        // Singleplayer and Map.FinalizeLoading(allowDuringInit: true) stay allowed
-        EngineWallsCore.AllowWealthForceRecount(inMp: false, allowDuringInit: false, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: false)
+        // Singleplayer always allowed
+        EngineWallsCore.AllowWealthForceRecount(inMp: false, allowDuringInit: false, isPlaying: true, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: false)
             .Should().BeTrue();
-        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: true, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: false)
+        // Map.FinalizeLoading(allowDuringInit: true) during MapInitializing (!isPlaying) is allowed
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: true, isPlaying: false, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: false)
+            .Should().BeTrue();
+        // Claude F4: UI mod passing allowDuringInit: true during Playing is BLOCKED
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: true, isPlaying: true, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: false)
+            .Should().BeFalse();
+        // Settle/simulation passing allowDuringInit: true during Playing is ALLOWED via executingCmds/simulatingLongEvent
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: true, isPlaying: true, mainThread: true, ticking: false, executingCmds: true, simulatingLongEvent: false)
             .Should().BeTrue();
 
         // UI / long-event / off-thread non-init recounts are blocked in MP
-        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: false)
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, isPlaying: true, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: false)
             .Should().BeFalse();
-        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, mainThread: false, ticking: true, executingCmds: false, simulatingLongEvent: false)
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, isPlaying: true, mainThread: false, ticking: true, executingCmds: false, simulatingLongEvent: false)
             .Should().BeFalse();
 
         // Synced simulation contexts are allowed
-        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, mainThread: true, ticking: true, executingCmds: false, simulatingLongEvent: false)
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, isPlaying: true, mainThread: true, ticking: true, executingCmds: false, simulatingLongEvent: false)
             .Should().BeTrue();
-        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, mainThread: true, ticking: false, executingCmds: true, simulatingLongEvent: false)
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, isPlaying: true, mainThread: true, ticking: false, executingCmds: true, simulatingLongEvent: false)
             .Should().BeTrue();
-        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: true)
+        EngineWallsCore.AllowWealthForceRecount(inMp: true, allowDuringInit: false, isPlaying: true, mainThread: true, ticking: false, executingCmds: false, simulatingLongEvent: true)
             .Should().BeTrue();
     }
 
@@ -71,6 +78,9 @@ public class EngineWallsTest
         EngineWallsCore.ResolveLocalIdBucket(false, inInterface: true, false, true, true, false, false, false, false)
             .Should().Be(LocalIdBucket.OrderLocal);
         EngineWallsCore.ResolveLocalIdBucket(overrideOn: true, false, false, true, true, true, true, false, false)
+            .Should().Be(LocalIdBucket.OrderLocal);
+        // Claude F2: UI Scribe preset dialog / SyncField snapshot (inInterface MUST beat isScribeLoading!)
+        EngineWallsCore.ResolveLocalIdBucket(false, inInterface: true, false, true, true, false, false, false, isScribeLoading: true)
             .Should().Be(LocalIdBucket.OrderLocal);
 
         // Unmarked ExecuteWhenFinished preloader (e.g., NiceBillTabExpansion during reload when InInterface == false!)
@@ -95,6 +105,12 @@ public class EngineWallsTest
         EngineWallsCore.ComputeLeakedRandDepth(2, 1).Should().Be(0);
         EngineWallsCore.ComputeLeakedRandDepth(2, 3).Should().Be(1);
         EngineWallsCore.ComputeLeakedRandDepth(2, 5).Should().Be(3);
+
+        // Claude F7: underflow detection (extra PopState)
+        EngineWallsCore.ComputeUnderflowRandDepth(2, 2).Should().Be(0);
+        EngineWallsCore.ComputeUnderflowRandDepth(2, 3).Should().Be(0);
+        EngineWallsCore.ComputeUnderflowRandDepth(2, 1).Should().Be(1);
+        EngineWallsCore.ComputeUnderflowRandDepth(3, 0).Should().Be(3);
     }
 
     [Test]

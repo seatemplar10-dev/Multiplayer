@@ -12,14 +12,17 @@ namespace Multiplayer.Client.Patches
 {
     // =========================================================================
     // Engine Wall 1C (Save Leak Alarm): Detect UI/non-sim isolated local IDs
-    // (<= EngineWallsCore.NonSimLocalIdStart) ever reaching Scribe Saving.
+    // (<= EngineWallsCore.NonSimLocalIdStart or < -1) ever reaching a real
+    // full-game save (SaveLoad.SaveGameToDoc). Gated on SaveLoad.savingFullGameDoc
+    // (Claude F1) so transient ScribeUtil.WriteExposable (bill paste, Settle pawns,
+    // mod presets) never false-fire.
     // =========================================================================
     [HarmonyPatch(typeof(Thing), nameof(Thing.ExposeData))]
     static class Wall1ThingSaveLeakAlarm
     {
         static void Prefix(Thing __instance)
         {
-            if (Multiplayer.Client == null || Scribe.mode != LoadSaveMode.Saving || __instance == null)
+            if (Multiplayer.Client == null || !SaveLoad.savingFullGameDoc || Scribe.mode != LoadSaveMode.Saving || __instance == null)
                 return;
             if (__instance.def != null && !__instance.def.HasThingIDNumber)
                 return;
@@ -37,7 +40,7 @@ namespace Multiplayer.Client.Patches
     {
         static void Prefix(Hediff __instance)
         {
-            if (Multiplayer.Client == null || Scribe.mode != LoadSaveMode.Saving || __instance == null)
+            if (Multiplayer.Client == null || !SaveLoad.savingFullGameDoc || Scribe.mode != LoadSaveMode.Saving || __instance == null)
                 return;
             if (EngineWallsCore.IsNonSimLeakId(__instance.loadID) || __instance.loadID < -1)
             {
@@ -53,7 +56,7 @@ namespace Multiplayer.Client.Patches
     {
         static void Prefix(Bill __instance)
         {
-            if (Multiplayer.Client == null || Scribe.mode != LoadSaveMode.Saving || __instance == null)
+            if (Multiplayer.Client == null || !SaveLoad.savingFullGameDoc || Scribe.mode != LoadSaveMode.Saving || __instance == null)
                 return;
             if (EngineWallsCore.IsNonSimLeakId(__instance.loadID) || __instance.loadID < -1)
             {
@@ -77,18 +80,31 @@ namespace Multiplayer.Client.Patches
     {
         internal static void UnwindIfLeaked(int expectedDepth, string site, object culprit)
         {
-            int leaked = EngineWallsCore.ComputeLeakedRandDepth(expectedDepth, Rand.stateStack.Count);
-            if (leaked <= 0)
+            int curDepth = Rand.stateStack.Count;
+            int leaked = EngineWallsCore.ComputeLeakedRandDepth(expectedDepth, curDepth);
+            if (leaked > 0)
+            {
+                while (Rand.stateStack.Count > expectedDepth)
+                    Rand.PopState();
+
+                string typeName = culprit?.GetType().FullName ?? "null";
+                string label = culprit is Thing t ? $"{t.def?.defName ?? "?"}#{t.thingIDNumber}" : culprit?.ToString() ?? "null";
+                Log.ErrorOnce(
+                    $"[Multiplayer] Wall 2 ({site}): unwound {leaked} leaked Rand.PushState(s) from {typeName} ({label})",
+                    (int)EngineWallsCore.Fnv1a32(site + ":" + typeName) ^ 0x57A12000);
                 return;
+            }
 
-            while (Rand.stateStack.Count > expectedDepth)
-                Rand.PopState();
-
-            string typeName = culprit?.GetType().FullName ?? "null";
-            string label = culprit is Thing t ? $"{t.def?.defName ?? "?"}#{t.thingIDNumber}" : culprit?.ToString() ?? "null";
-            Log.ErrorOnce(
-                $"[Multiplayer] Wall 2 ({site}): unwound {leaked} leaked Rand.PushState(s) from {typeName} ({label})",
-                (int)EngineWallsCore.Fnv1a32(site + ":" + typeName) ^ 0x57A12000);
+            // Claude F7: also detect extra PopState() calls that shrink the stack below entry depth (log only, never push).
+            int underflow = EngineWallsCore.ComputeUnderflowRandDepth(expectedDepth, curDepth);
+            if (underflow > 0)
+            {
+                string typeName = culprit?.GetType().FullName ?? "null";
+                string label = culprit is Thing t ? $"{t.def?.defName ?? "?"}#{t.thingIDNumber}" : culprit?.ToString() ?? "null";
+                Log.ErrorOnce(
+                    $"[Multiplayer] Wall 2 ({site}): Rand.stateStack shrank by {underflow} (extra PopState) inside {typeName} ({label})",
+                    (int)EngineWallsCore.Fnv1a32(site + ":under:" + typeName) ^ 0x57A12100);
+            }
         }
 
         public static void DoTickGuarded(Thing thing)
@@ -106,7 +122,7 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depth)
+                if (Rand.stateStack.Count != depth)
                     UnwindIfLeaked(depth, "TickList.Tick", thing);
             }
         }
@@ -126,7 +142,7 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depth)
+                if (Rand.stateStack.Count != depth)
                     UnwindIfLeaked(depth, "MapComponentTick", comp);
             }
         }
@@ -146,7 +162,7 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depth)
+                if (Rand.stateStack.Count != depth)
                     UnwindIfLeaked(depth, "WorldComponentTick", comp);
             }
         }
@@ -166,7 +182,7 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depth)
+                if (Rand.stateStack.Count != depth)
                     UnwindIfLeaked(depth, "GameComponentTick", comp);
             }
         }
@@ -561,6 +577,37 @@ namespace Multiplayer.Client.Patches
                 return;
             if (Rand.stateStack.Count > __state.DepthBefore + 1)
                 RandDepthGuard.UnwindIfLeaked(__state.DepthBefore + 1, "Wall4.Game.FinalizeInit", typeof(Game));
+            if (Rand.stateStack.Count > __state.DepthBefore)
+                Rand.PopState();
+        }
+    }
+
+    // Engine Wall 4 Belt-and-Suspenders (Claude #298 B1):
+    // Seed Pawn_NeedsTracker.AddNeed during Game.LoadGame by (needDef.defName, pawn.thingIDNumber, worldSeed)
+    // so even if any mod re-adds a Need during load, its initial Rand roll is 100% deterministic and isolated.
+    // Note: Per-component/stage seeds isolate Verse.Rand only, not System.Random or UnityEngine.Random.
+    [HarmonyPatch(typeof(Pawn_NeedsTracker), nameof(Pawn_NeedsTracker.AddNeed))]
+    static class Wall4AddNeedDuringLoadSeedPatch
+    {
+        static void Prefix(Pawn ___pawn, NeedDef nd, out LoadStageRandState __state)
+        {
+            __state = default;
+            if (Multiplayer.Client == null || !LoadGameMarker.IsLoadingThread || ___pawn == null || nd == null)
+                return;
+
+            int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+            int seed = EngineWallsCore.ComputeComponentLoadSeed("Wall4.AddNeed:" + nd.defName, ___pawn.thingIDNumber, worldSeed);
+            __state.DepthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            __state.Pushed = true;
+        }
+
+        static void Finalizer(Pawn ___pawn, LoadStageRandState __state)
+        {
+            if (!__state.Pushed)
+                return;
+            if (Rand.stateStack.Count > __state.DepthBefore + 1)
+                RandDepthGuard.UnwindIfLeaked(__state.DepthBefore + 1, "Wall4.AddNeed", ___pawn);
             if (Rand.stateStack.Count > __state.DepthBefore)
                 Rand.PopState();
         }

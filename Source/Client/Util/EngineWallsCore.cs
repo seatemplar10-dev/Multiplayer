@@ -40,21 +40,25 @@ public static class EngineWallsCore
     }
 
     // Wall 1B: WealthWatcher.ForceRecount positive simulation gate.
-    // Keeps Map.FinalizeLoading's ForceRecount(allowDuringInit: true) working while blocking UI/non-sim recounts.
+    // Keeps Map.FinalizeLoading's ForceRecount(allowDuringInit: true) working during MapInitializing (!isPlaying)
+    // while blocking UI/non-sim recounts (even if a mod passes allowDuringInit: true during ProgramState.Playing).
     public static bool AllowWealthForceRecount(
         bool inMp,
         bool allowDuringInit,
+        bool isPlaying,
         bool mainThread,
         bool ticking,
         bool executingCmds,
         bool simulatingLongEvent)
     {
-        if (!inMp || allowDuringInit) return true;
+        if (!inMp) return true;
+        if (allowDuringInit && !isPlaying) return true;
         return mainThread && (ticking || executingCmds || simulatingLongEvent);
     }
 
     // Wall 1C: Local ID bucketing for UniqueIDsManager.GetNextID.
-    // Preserves synced IDs during main-thread simulation, marked ExecuteWhenFinished queues, Scribe loading, and Game.LoadGame.
+    // Preserves synced IDs during main-thread simulation, marked ExecuteWhenFinished queues, Game.LoadGame, and non-UI Scribe loads.
+    // Tests inInterface BEFORE isScribeLoading so UI-side Scribe preset dialogs / SyncField snapshots stay OrderLocal (Claude F2).
     // Routes explicit override and Multiplayer.InInterface orders to OrderLocal (-2 downward).
     // Routes non-sim calls (unmarked ExecuteWhenFinished during reload/init, off-thread workers, Entry) to NonSimIsolated (-1e9 downward).
     public static LocalIdBucket ResolveLocalIdBucket(
@@ -71,8 +75,9 @@ public static class EngineWallsCore
         if (overrideOn) return LocalIdBucket.OrderLocal;
         if (isLoadGameThread) return LocalIdBucket.Synced;
         if (!mainThread) return row514On ? LocalIdBucket.NonSimIsolated : LocalIdBucket.Synced;
-        if (isScribeLoading || isSimActive || isExecutingMarkedQueue) return LocalIdBucket.Synced;
+        if (isSimActive || isExecutingMarkedQueue) return LocalIdBucket.Synced;
         if (inInterface) return LocalIdBucket.OrderLocal;
+        if (isScribeLoading) return LocalIdBucket.Synced;
         if (entry) return LocalIdBucket.NonSimIsolated;
         // Main thread in MP, outside simulation/load/scribe/marked-queue/interface (e.g., unmarked ExecuteWhenFinished preloaders like NiceBillTabExpansion)
         return LocalIdBucket.NonSimIsolated;
@@ -80,9 +85,12 @@ public static class EngineWallsCore
 
     public static bool IsNonSimLeakId(int id) => id <= NonSimLocalIdStart;
 
-    // Wall 2: Rand depth unwind count when a Thing.DoTick or Component tick exits with leaked Rand.PushState entries.
+    // Wall 2: Rand depth delta when a Thing.DoTick or Component tick exits (> 0 leaked PushStates; < 0 extra PopStates).
     public static int ComputeLeakedRandDepth(int expectedDepth, int currentDepth) =>
         currentDepth > expectedDepth ? currentDepth - expectedDepth : 0;
+
+    public static int ComputeUnderflowRandDepth(int expectedDepth, int currentDepth) =>
+        currentDepth < expectedDepth ? expectedDepth - currentDepth : 0;
 
     // Wall 4: Stable, runtime/OS-independent 32-bit FNV-1a hash for per-component LoadGame Rand seeding.
     public static uint Fnv1a32(string? text)

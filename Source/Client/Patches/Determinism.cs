@@ -130,7 +130,8 @@ namespace Multiplayer.Client.Patches
         }
     }
 
-    // Engine Wall 1B: positive simulation gate for WealthWatcher.ForceRecount (keeps Map.FinalizeLoading allowDuringInit=true).
+    // Engine Wall 1B: positive simulation gate for WealthWatcher.ForceRecount
+    // (keeps Map.FinalizeLoading allowDuringInit=true during MapInitializing, blocks UI allowDuringInit=true during Playing).
     [HarmonyPatch(typeof(WealthWatcher), nameof(WealthWatcher.ForceRecount))]
     static class WealthWatcherRecalc
     {
@@ -138,6 +139,7 @@ namespace Multiplayer.Client.Patches
             Util.EngineWallsCore.AllowWealthForceRecount(
                 Multiplayer.Client != null,
                 allowDuringInit,
+                Current.ProgramState == ProgramState.Playing,
                 UnityData.IsInMainThread,
                 Multiplayer.Ticking,
                 Multiplayer.ExecutingCmds,
@@ -583,6 +585,8 @@ namespace Multiplayer.Client.Patches
 
             if (replaced == 0)
                 Log.Error("[Multiplayer] Wall 1A: StatWorker.GetValue transpiler matched 0 temporaryStatCache loads!");
+            else if (replaced != 7)
+                Log.Warning($"[Multiplayer] Wall 1A: StatWorker.GetValue transpiler matched {replaced} temporaryStatCache loads (expected 7).");
         }
 
         private static Dictionary<Thing, StatCacheEntry> GetTemporaryStatCache(StatWorker worker)

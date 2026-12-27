@@ -235,9 +235,14 @@ namespace Multiplayer.Client
             return new TempGameData(gameDoc, sessionData);
         }
 
+        // Wall 1C (Claude F1): only arm save-leak alarms during full MP game document saves,
+        // never during transient ScribeUtil.WriteExposable (bill paste, starting pawns, mod presets).
+        internal static bool savingFullGameDoc;
+
         public static XmlDocument SaveGameToDoc()
         {
             SaveCompression.doSaveCompression = true;
+            savingFullGameDoc = true;
 
             try
             {
@@ -258,6 +263,7 @@ namespace Multiplayer.Client
             }
             finally
             {
+                savingFullGameDoc = false;
                 SaveCompression.doSaveCompression = false;
             }
 
