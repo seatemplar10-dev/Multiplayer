@@ -356,7 +356,7 @@ public class PostSettleResyncTest
         server.worldData.ShouldHoldGameTimerForPostSettleResync.Should().BeFalse();
     }
 
-    // Case 5: Phase 1 (90s) and Phase 2 (120s) timeouts
+    // Case 5: Phase 1 (90s) and Phase 2 (300s) timeouts
     [Test]
     public void Timeouts_Phase1AbortsSnapshot_Phase2ReleasesHoldWithChatWarning()
     {
@@ -383,7 +383,7 @@ public class PostSettleResyncTest
         waitTask.IsCompleted.Should().BeTrue();
         hostConn.CountPacket(Packets.Server_Chat).Should().BeGreaterThan(chatBeforePhase1Timeout);
 
-        // Phase 2 timeout (120_000 ms)
+        // Phase 2 timeout (WorldData.ClientRejoinTimeoutMs)
         fakeNowMs = 200_000;
         hostState.HandleAutosaving(new ClientAutosavingPacket(JoinPointRequestReason.PostSettleResync));
         fakeNowMs = 205_000;

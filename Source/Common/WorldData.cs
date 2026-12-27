@@ -49,7 +49,7 @@ public static class SnapshotUploadGate
 public class WorldData
 {
     public const long SnapshotTimeoutMs = 90_000;
-    public const long ClientRejoinTimeoutMs = 120_000;
+    public const long ClientRejoinTimeoutMs = 300_000;
 
     public int hostFactionId;
     public int spectatorFactionId;

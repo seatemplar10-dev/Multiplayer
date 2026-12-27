@@ -16,17 +16,19 @@ namespace Multiplayer.Client
     [HarmonyPatch(nameof(Game.LoadGame))]
     public static class SeedGameLoad
     {
-        static void Prefix()
+        static void Prefix(ref bool __state)
         {
             Rand.PushState();
+            __state = true;
 
             if (Multiplayer.Client == null) return;
             Rand.Seed = 1;
         }
 
-        static void Postfix()
+        static void Finalizer(bool __state)
         {
-            Rand.PopState();
+            if (__state)
+                Rand.PopState();
         }
     }
 
@@ -45,7 +47,7 @@ namespace Multiplayer.Client
             __state = true;
         }
 
-        static void Postfix(Map __instance, bool __state)
+        static void Finalizer(Map __instance, bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -66,7 +68,7 @@ namespace Multiplayer.Client
             __state = true;
         }
 
-        static void Postfix(Map __instance, bool __state)
+        static void Finalizer(Map __instance, bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -148,7 +150,7 @@ namespace Multiplayer.Client
             __state = true;
         }
 
-        static void Postfix(Map map, bool __state)
+        static void Finalizer(Map map, bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -161,19 +163,67 @@ namespace Multiplayer.Client
         // row 456 (27 Nov): the seed drawn below, handed to LongEventQueueInfo.Postfix (same call) so the event's ExecuteWhenFinished queue can be seeded from it
         public static int? lastDrawnSeed;
 
-        static void Prefix(ref Action action, ref Action callback)
+        // Priority.First guarantees SeedLongEvents wraps action BEFORE MarkLongEvents.Prefix appends Marker,
+        // preserving MarkLongEvents.IsTickMarked(ev.eventAction).
+        [HarmonyPriority(Priority.First)]
+        static void Prefix(ref Action action, string textKey, ref Action callback)
         {
             lastDrawnSeed = null;
             if (Multiplayer.Client != null && (Multiplayer.Ticking || Multiplayer.ExecutingCmds))
             {
                 var seed = Rand.Int;
                 lastDrawnSeed = seed;
-                action = (() => Rand.PushState(seed)) + action + Rand.PopState;
+                // FactionCreator manages its own SimGuards window around lines 85-145 so its issuer-only UI block stays outside SimGuards.
+                // All other non-Mp/Saving tick-marked long events (encounters, gravship landings, ambushes) run under SimGuards on the main thread
+                // right after Rand.PushState(seed) so UnityEngine.Random seeds from the synced Rand state.
+                bool guardWithSimGuards = !Factions.FactionCreator.queueingFactionCreator
+                    && (textKey == null || (!textKey.StartsWith("Mp", StringComparison.Ordinal) && textKey != "Saving" && textKey != "Autosaving"));
+                var origAction = action;
+                action = () =>
+                {
+                    Rand.PushState(seed);
+                    bool enteredSimGuards = false;
+                    try
+                    {
+                        if (guardWithSimGuards && UnityData.IsInMainThread && Multiplayer.Client != null)
+                        {
+                            Patches.SimGuards.EnterLongEvent();
+                            enteredSimGuards = true;
+                        }
+                        origAction?.Invoke();
+                    }
+                    finally
+                    {
+                        if (enteredSimGuards)
+                            Patches.SimGuards.ExitLongEvent();
+                        Rand.PopState();
+                    }
+                };
 
                 if (callback != null)
                 {
                     var callbackSeed = Rand.Int;
-                    callback = (() => Rand.PushState(callbackSeed)) + callback + Rand.PopState;
+                    var origCallback = callback;
+                    callback = () =>
+                    {
+                        Rand.PushState(callbackSeed);
+                        bool enteredCallbackGuards = false;
+                        try
+                        {
+                            if (guardWithSimGuards && UnityData.IsInMainThread && Multiplayer.Client != null)
+                            {
+                                Patches.SimGuards.EnterLongEvent();
+                                enteredCallbackGuards = true;
+                            }
+                            origCallback();
+                        }
+                        finally
+                        {
+                            if (enteredCallbackGuards)
+                                Patches.SimGuards.ExitLongEvent();
+                            Rand.PopState();
+                        }
+                    };
                 }
             }
         }
@@ -255,7 +305,7 @@ namespace Multiplayer.Client
         }
 
         [HarmonyPriority(MpPriority.MpLast)]
-        static void Postfix(bool __state)
+        static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();
@@ -278,7 +328,7 @@ namespace Multiplayer.Client
         }
 
         [HarmonyPriority(MpPriority.MpLast)]
-        static void Postfix(bool __state)
+        static void Finalizer(bool __state)
         {
             if (__state)
                 Rand.PopState();

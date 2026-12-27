@@ -348,6 +348,7 @@ namespace Multiplayer.Client
                     .Concat(typeof(CompCableConnection.Cable).GetMethod(nameof(CompCableConnection.Cable.Tick)));
                 var fleckMethods = typeof(FleckMaker).GetMethods(BindingFlags.Static | BindingFlags.Public)
                     .Where(m => m.ReturnType == typeof(void))
+                    .Concat(typeof(FleckMaker).DeclaredMethod(nameof(FleckMaker.GetDataThrowMetaIcon)))
                     .Concat(typeof(FleckManager).GetMethods() // FleckStatic uses Rand in Setup method, FleckThrown uses RandomInRange in TimeInterval. May as well catch all in case mods do the same.
                         .Where(m => m.ReturnType == typeof(void)))
                     .Concat(typeof(LavaFXComponent).DeclaredMethod(nameof(LavaFXComponent.ThrowLavaSmoke)))

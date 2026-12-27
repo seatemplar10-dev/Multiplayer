@@ -41,12 +41,17 @@ public static class FactionCreator
         faction.color = color;
     }
 
+    internal static bool queueingFactionCreator;
+
     [SyncMethod]
     public static void CreateFaction(int playerId, FactionCreationData creationData)
     {
         var executingOnlyOnIssuer = TickPatch.currentExecutingCmdIssuedBySelf;
 
-        LongEventHandler.QueueLongEvent(() =>
+        queueingFactionCreator = true;
+        try
+        {
+            LongEventHandler.QueueLongEvent(() =>
         {
             if (Current.ProgramState != ProgramState.Playing || Current.Game == null ||
                 Multiplayer.Client == null || Multiplayer.Client.State != ConnectionStateEnum.ClientPlaying)
@@ -82,50 +87,58 @@ public static class FactionCreator
                 // 69's research progress in another insertion order on host and arbiter). The whole body now runs under ONE fixed faction with
                 // its world data (the first real player faction: the same on every PC), the new faction's game init under a full push of the
                 // new faction, and both are popped (world data back to this PC's own faction) before the issuer switches to the new faction.
-                FactionExtensions.PushFaction(null, FixedContextFaction(), force: true);
+                Patches.SimGuards.EnterLongEvent();
                 try
                 {
-                    PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
-
-                    newFaction = NewFactionWithIdeo(
-                        creationData.factionName,
-                        creationData.factionColor,
-                        scenario.playerFaction.factionDef,
-                        creationData.chooseIdeoInfo
-                    );
-
-                    if (creationData.generateMap)
+                    FactionExtensions.PushFaction(null, FixedContextFaction(), force: true);
+                    try
                     {
+                        PrepareGameInitData(playerId, scenario, executingOnlyOnIssuer, creationData.startingPossessions);
+
+                        newFaction = NewFactionWithIdeo(
+                            creationData.factionName,
+                            creationData.factionColor,
+                            scenario.playerFaction.factionDef,
+                            creationData.chooseIdeoInfo
+                        );
+
+                        if (creationData.generateMap)
+                        {
+                            FactionExtensions.PushFaction(null, newFaction, force: true);
+                            try
+                            {
+                                foreach (var pawn in StartingPawnUtility.StartingAndOptionalPawns)
+                                    pawn.ideo.SetIdeo(newFaction.ideos.PrimaryIdeo);
+
+                                newMap = GenerateNewMap(creationData.startingTile, scenario, creationData.setupNextMapFromTickZero, creationData.customXenotypes);
+
+                                // 1.7 lab (FIXES row 190, runs MF6 / MF7): mods queue map spawns with LongEventHandler.ExecuteWhenFinished during
+                                // generation (VEF's GenerateMap postfix -> DoMapSpawns). Vanilla runs them after this event has ended, when
+                                // Multiplayer.InInterface is true, so their things got ids from each PC's local counter (UniqueIdsPatch: a truck
+                                // wreck was -4 on the host, -111 on the joiner) = a shared-list split on the new map. Run them here, still inside
+                                // the event, where ids come from the synced UniqueIDsManager. Main thread only: the actions may touch graphics.
+                                if (UnityData.IsInMainThread)
+                                    LongEventHandler.ForceExecuteToExecuteWhenFinished();
+                            }
+                            finally
+                            {
+                                FactionExtensions.PopFaction();
+                            }
+                        }
+
+                        foreach (Map map in Find.Maps)
+                            foreach (var f in Find.FactionManager.AllFactions.Where(f => f.IsPlayer))
+                                map.attackTargetsCache.Notify_FactionHostilityChanged(f, newFaction);
+
                         FactionExtensions.PushFaction(null, newFaction, force: true);
                         try
                         {
-                            foreach (var pawn in StartingPawnUtility.StartingAndOptionalPawns)
-                                pawn.ideo.SetIdeo(newFaction.ideos.PrimaryIdeo);
-
-                            newMap = GenerateNewMap(creationData.startingTile, scenario, creationData.setupNextMapFromTickZero, creationData.customXenotypes);
-
-                            // 1.7 lab (FIXES row 190, runs MF6 / MF7): mods queue map spawns with LongEventHandler.ExecuteWhenFinished during
-                            // generation (VEF's GenerateMap postfix -> DoMapSpawns). Vanilla runs them after this event has ended, when
-                            // Multiplayer.InInterface is true, so their things got ids from each PC's local counter (UniqueIdsPatch: a truck
-                            // wreck was -4 on the host, -111 on the joiner) = a shared-list split on the new map. Run them here, still inside
-                            // the event, where ids come from the synced UniqueIDsManager. Main thread only: the actions may touch graphics.
-                            if (UnityData.IsInMainThread)
-                                LongEventHandler.ForceExecuteToExecuteWhenFinished();
+                            InitNewGame(scenario);
                         }
                         finally
                         {
                             FactionExtensions.PopFaction();
                         }
-                    }
-
-                    foreach (Map map in Find.Maps)
-                        foreach (var f in Find.FactionManager.AllFactions.Where(f => f.IsPlayer))
-                            map.attackTargetsCache.Notify_FactionHostilityChanged(f, newFaction);
-
-                    FactionExtensions.PushFaction(null, newFaction, force: true);
-                    try
-                    {
-                        InitNewGame(scenario);
                     }
                     finally
                     {
@@ -134,7 +147,7 @@ public static class FactionCreator
                 }
                 finally
                 {
-                    FactionExtensions.PopFaction();
+                    Patches.SimGuards.ExitLongEvent();
                 }
 
                 if (executingOnlyOnIssuer)
@@ -168,6 +181,11 @@ public static class FactionCreator
                     Current.Game.InitData = null;
             }
         }, "GeneratingMap", doAsynchronously: true, GameAndMapInitExceptionHandlers.ErrorWhileGeneratingMap);
+        }
+        finally
+        {
+            queueingFactionCreator = false;
+        }
     }
 
     // FIXES row 170: the first real (non-spectator) player faction in the faction list - the same faction on every PC

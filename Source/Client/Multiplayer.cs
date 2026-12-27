@@ -72,7 +72,9 @@ namespace Multiplayer.Client
             && Current.ProgramState == ProgramState.Playing
             && LongEventHandler.currentEvent == null
             // row 453 (25 Nov): queued actions of a marked long event run as simulation (see LongEventEnd)
-            && !Patches.LongEventEnd.runningMarkedQueue;
+            && !Patches.LongEventEnd.runningMarkedQueue
+            // Guarded sim long events and their post-event callbacks (e.g. CompObelisk_Abductor teleport) run as simulation
+            && !Patches.SimGuards.SimulatingLongEvent;
 
         public static string ReplaysDir => GenFilePaths.FolderUnderSaveData("MpReplays");
         public static string DesyncsDir => GenFilePaths.FolderUnderSaveData("MpDesyncs");

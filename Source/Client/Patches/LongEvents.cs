@@ -100,6 +100,7 @@ namespace Multiplayer.Client.Patches
             public bool prevRunning;
             public bool pushedRand;
             public bool pushedFaction;
+            public bool enteredSimGuards;
         }
 
         // row 453 (25 Nov, Fable review): save/restore instead of set/clear, so a nested call cannot clear the outer flag; main thread,
@@ -135,25 +136,41 @@ namespace Multiplayer.Client.Patches
                         foreach (var map in Find.Maps)
                             map.MpComp().SetFaction(info.faction);
                     }
+
+                    // Enter SimGuards right after the synced seed is pushed so ExecuteWhenFinished simulation actions
+                    // (e.g. VEF DoMapSpawns on gravship landing or encounters) see SimGuards.InSim/InTick and synced UnityEngine.Random.
+                    if (__state.pushedRand)
+                    {
+                        SimGuards.EnterLongEvent();
+                        __state.enteredSimGuards = true;
+                    }
                 }
             }
         }
 
         // row 453 (25 Nov, Fable review): void finalizer restores the outer value even if a queued action throws, and does not swallow the exception.
-        // row 456: also pops the faction and seed pushed by Prefix (faction first, like AsyncWorldTimeComp.PostContext, then Rand).
+        // row 456: also pops SimGuards, faction, and seed in strict LIFO order.
         static void Finalizer(EndState __state)
         {
             runningMarkedQueue = __state.prevRunning;
 
-            // row 456 1b-3 (review finding 3): the Rand pop runs even if the faction pop throws
+            // Strict LIFO unwind: SimGuards -> faction -> Rand; each step runs even if an earlier unwind throws.
             try
             {
-                if (__state.pushedFaction)
+                try
                 {
-                    var f = FactionExtensions.PopFaction();
-                    if (f != null)
-                        foreach (var map in Find.Maps)
-                            map.MpComp().SetFaction(f);
+                    if (__state.enteredSimGuards)
+                        SimGuards.ExitLongEvent();
+                }
+                finally
+                {
+                    if (__state.pushedFaction)
+                    {
+                        var f = FactionExtensions.PopFaction();
+                        if (f != null)
+                            foreach (var map in Find.Maps)
+                                map.MpComp().SetFaction(f);
+                    }
                 }
             }
             finally
@@ -175,14 +192,20 @@ namespace Multiplayer.Client.Patches
     {
         static void Prefix(ref bool doAsynchronously, ref Action action, Action callback)
         {
-            if (Multiplayer.ExecutingCmds)
+            // Force sync for BOTH commands AND simulation map/world ticks (excluding ConstantTicker, which is per-PC).
+            // Otherwise tick-queued async events (e.g. Anomaly CompObelisk_Abductor GenerateLabyrinth) run off the main thread,
+            // taking per-PC local UniqueIDs (row 514) and skipping SimGuards.
+            bool inSimTickOrCmd = Multiplayer.ExecutingCmds
+                || AsyncTime.AsyncWorldTimeComp.tickingWorld
+                || AsyncTimeComp.tickingMap != null;
+            if (inSimTickOrCmd)
             {
                 doAsynchronously = false;
 
                 // Row 549: vanilla 1.7 UpdateCurrentSynchronousEvent runs callback?.Invoke() itself (LongEventHandler.cs:425-430),
                 // so appending it here ran it twice. Only the old behaviour (LabOff row 549 on) still appends.
                 // callback checked first: LabOff.Row logs a HIT line, so it must run only when the row can act (Neon recheck 28 Nov)
-                if (callback != null && PinRule.AppendCallback(true, !LabOff.Row(549)))
+                if (Multiplayer.ExecutingCmds && callback != null && PinRule.AppendCallback(true, !LabOff.Row(549)))
                     action += callback;
             }
         }

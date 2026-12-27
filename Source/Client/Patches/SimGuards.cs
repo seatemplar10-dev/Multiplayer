@@ -16,8 +16,16 @@ namespace Multiplayer.Client.Patches
     // Evidence: the lab sanitizer (-mplabsanitize) logs who reads these in sim; the static scan (tools/detscan) lists the rest.
     public static class SimGuards
     {
-        // map tick, world tick or command; NOT ConstantTicker (its TickNonSimulation is per PC by design)
-        public static bool InSim => Multiplayer.Client != null && (AsyncWorldTimeComp.tickingWorld || AsyncTimeComp.tickingMap != null || Multiplayer.ExecutingCmds);
+        // Settle and other tick-marked simulation long events run synchronously on the main thread
+        // inside LongEventHandler.UpdateCurrentSynchronousEvent (LongEventAlwaysSync forces
+        // doAsynchronously = false during commands and sim map/world ticks; SeedLongEvents and
+        // LongEventEnd guard non-FactionCreator events, ExecuteWhenFinished drains, and callbacks).
+        // [ThreadStatic] scopes the depth counter to the running thread.
+        [ThreadStatic] static int simLongEventDepth;
+        public static bool SimulatingLongEvent => simLongEventDepth > 0;
+
+        // map tick, world tick, command or guarded sim long event; NOT ConstantTicker (its TickNonSimulation is per PC by design)
+        public static bool InSim => Multiplayer.Client != null && (AsyncWorldTimeComp.tickingWorld || AsyncTimeComp.tickingMap != null || Multiplayer.ExecutingCmds || SimulatingLongEvent);
         public static bool InTick => InSim && !Multiplayer.ExecutingCmds;
 
         // C9: a map tick sees the ticking map as Find.CurrentMap (dev switch for A/B in the lab only: it is per PC, so switching it
@@ -27,7 +35,25 @@ namespace Multiplayer.Client.Patches
 
         struct Saved { public UnityEngine.Random.State unity; public bool pinned; public int salt; public bool oldC9; public Map viewed; }
         static readonly Stack<Saved> stack = new();
-        static int systemRandomSalt;
+        [ThreadStatic] static int systemRandomSalt;
+
+        public static void EnterLongEvent()
+        {
+            Enter(null);
+            simLongEventDepth++;
+        }
+
+        public static void ExitLongEvent()
+        {
+            try
+            {
+                Exit();
+            }
+            finally
+            {
+                if (simLongEventDepth > 0) simLongEventDepth--;
+            }
+        }
 
         // End of AsyncTimeComp.PreContext (map tick or map command) and AsyncWorldTimeComp.PreContext, after the synced Rand state
         // is in place. Called on every PC at the same point of the simulation.
@@ -59,14 +85,19 @@ namespace Multiplayer.Client.Patches
                     WorldCurrentMapPin.PinMap(map);
                 }
             }
-            stack.Push(s);
+            lock (stack)
+                stack.Push(s);
         }
 
         // Start of the matching PostContext. True = this context pinned its map: the caller unpins once its synced state is popped.
         public static bool Exit()
         {
-            if (stack.Count == 0) return false;
-            var s = stack.Pop();
+            Saved s;
+            lock (stack)
+            {
+                if (stack.Count == 0) return false;
+                s = stack.Pop();
+            }
             UnityEngine.Random.state = s.unity;
             systemRandomSalt = s.salt;   // a nested context (quest getters, world-tick incidents) must not reset the outer one's count
             if (s.oldC9 && Current.Game != null)
@@ -89,28 +120,37 @@ namespace Multiplayer.Client.Patches
         // state, so the repair cannot split PCs (FIXES row 97, review 19 Oct). Nothing is open there in a healthy session.
         public static void ResetIfLeaked(string where)
         {
-            if (stack.Count == 0 && !WorldCurrentMapPin.Active) return;
+            Saved bottom = default;
+            int leakedCount;
+            bool any;
+            lock (stack)
+            {
+                leakedCount = stack.Count;
+                any = leakedCount > 0;
+                while (stack.Count > 0) bottom = stack.Pop();
+            }
+            if (!any && !WorldCurrentMapPin.Active && simLongEventDepth == 0) return;
             if (!leakLogged)
             {
                 leakLogged = true;
-                Log.Error($"Multiplayer sim guards: {stack.Count} guard frame(s) and pin depth {WorldCurrentMapPin.Depth} still open before {where} - reset (logged once)");
+                Log.Error($"Multiplayer sim guards: {leakedCount} guard frame(s), longEventDepth {simLongEventDepth}, and pin depth {WorldCurrentMapPin.Depth} still open before {where} - reset (logged once)");
             }
-            Saved bottom = default;
-            bool any = stack.Count > 0;
-            while (stack.Count > 0) bottom = stack.Pop();
             if (any)
             {
                 UnityEngine.Random.state = bottom.unity;
                 systemRandomSalt = bottom.salt;
             }
+            simLongEventDepth = 0;
             WorldCurrentMapPin.ForceReset();
         }
 
         // Multiplayer.StopMultiplayer: no guard frame or pin carries over to the next session
         public static void Clear()
         {
-            stack.Clear();
+            lock (stack)
+                stack.Clear();
             systemRandomSalt = 0;
+            simLongEventDepth = 0;
             leakLogged = false;
             WorldCurrentMapPin.Clear();
         }
