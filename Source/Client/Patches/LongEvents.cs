@@ -161,10 +161,15 @@ namespace Multiplayer.Client.Patches
                 "Wall4.LoadGame.ExecuteWhenFinished",
                 EngineWallsCore.ScopeLoadGameWhenFinished,
                 worldSeed);
+            // Council MP-H1 & MP-H2: hold executingToExecuteWhenFinished=true (so nested ExecuteWhenFinished calls
+            // append FIFO identically to Joiner) and enter SimGuards symmetrically with LongEventEnd.
+            bool prevExecuting = LongEventHandler.executingToExecuteWhenFinished;
             bool prevRunningLoadQueue = runningLoadGameQueue;
+            LongEventHandler.executingToExecuteWhenFinished = true;
             runningLoadGameQueue = true;
             int depthBefore = Rand.stateStack.Count;
             Rand.PushState(seed);
+            SimGuards.EnterLongEvent();
             try
             {
                 while (LongEventHandler.currentEvent == null)
@@ -191,11 +196,19 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
+                LongEventHandler.executingToExecuteWhenFinished = prevExecuting;
                 runningLoadGameQueue = prevRunningLoadQueue;
-                if (Rand.stateStack.Count > depthBefore + 1)
-                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.HostLoadGame.ExecuteWhenFinished", typeof(LongEventHandler));
-                if (Rand.stateStack.Count > depthBefore)
-                    Rand.PopState();
+                try
+                {
+                    SimGuards.ExitLongEvent();
+                }
+                finally
+                {
+                    if (Rand.stateStack.Count > depthBefore + 1)
+                        RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.HostLoadGame.ExecuteWhenFinished", typeof(LongEventHandler));
+                    if (Rand.stateStack.Count > depthBefore)
+                        Rand.PopState();
+                }
             }
         }
 
@@ -208,6 +221,7 @@ namespace Multiplayer.Client.Patches
             public bool pushedFaction;
             public bool enteredSimGuards;
             public bool pushedLoadQueueSeed;
+            public bool enteredLoadQueueSimGuards;
             public int loadQueueDepthBefore;
         }
 
@@ -275,8 +289,10 @@ namespace Multiplayer.Client.Patches
                     worldSeed);
                 __state.loadQueueDepthBefore = Rand.stateStack.Count;
                 Rand.PushState(seed);
+                SimGuards.EnterLongEvent();
                 runningLoadGameQueue = true;
                 __state.pushedLoadQueueSeed = true;
+                __state.enteredLoadQueueSimGuards = true;
             }
         }
 
@@ -287,15 +303,23 @@ namespace Multiplayer.Client.Patches
             runningMarkedQueue = __state.prevRunning;
             runningLoadGameQueue = __state.prevRunningLoadGameQueue;
 
-            // Strict LIFO unwind: Wall 4 load-queue seed -> SimGuards -> faction -> row 456 Rand; each step runs even if an earlier unwind throws.
+            // Strict LIFO unwind: Wall 4 load-queue SimGuards -> Wall 4 load-queue seed -> row 456 SimGuards -> faction -> row 456 Rand; each step runs even if an earlier unwind throws.
             try
             {
-                if (__state.pushedLoadQueueSeed)
+                try
                 {
-                    if (Rand.stateStack.Count > __state.loadQueueDepthBefore + 1)
-                        RandDepthGuard.UnwindIfLeaked(__state.loadQueueDepthBefore + 1, "Wall4.LoadGame.ExecuteWhenFinished", typeof(LongEventHandler));
-                    if (Rand.stateStack.Count > __state.loadQueueDepthBefore)
-                        Rand.PopState();
+                    if (__state.enteredLoadQueueSimGuards)
+                        SimGuards.ExitLongEvent();
+                }
+                finally
+                {
+                    if (__state.pushedLoadQueueSeed)
+                    {
+                        if (Rand.stateStack.Count > __state.loadQueueDepthBefore + 1)
+                            RandDepthGuard.UnwindIfLeaked(__state.loadQueueDepthBefore + 1, "Wall4.LoadGame.ExecuteWhenFinished", typeof(LongEventHandler));
+                        if (Rand.stateStack.Count > __state.loadQueueDepthBefore)
+                            Rand.PopState();
+                    }
                 }
             }
             finally

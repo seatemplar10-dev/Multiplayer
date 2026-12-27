@@ -73,6 +73,8 @@ namespace Multiplayer.Client
             && LongEventHandler.currentEvent == null
             // row 453 (25 Nov): queued actions of a marked long event run as simulation (see LongEventEnd)
             && !Patches.LongEventEnd.runningMarkedQueue
+            // Wall 4 P0-0 / Council MP-H2: LoadGame ExecuteWhenFinished queue runs symmetrically as simulation on both Host and Joiner
+            && !Patches.LongEventEnd.runningLoadGameQueue
             // Guarded sim long events and their post-event callbacks (e.g. CompObelisk_Abductor teleport) run as simulation
             && !Patches.SimGuards.SimulatingLongEvent;
 
