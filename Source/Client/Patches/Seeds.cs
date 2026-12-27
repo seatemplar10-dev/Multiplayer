@@ -57,7 +57,7 @@ namespace Multiplayer.Client
             }
             else if (UnityData.IsInMainThread)
             {
-                Patches.LongEventEnd.hostLoadDeferDepth++;
+                Patches.LongEventEnd.BeginHostLoadDefer();
                 __state.DeferredHostQueue = true;
             }
         }

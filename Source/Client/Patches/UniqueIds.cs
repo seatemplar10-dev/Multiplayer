@@ -29,7 +29,7 @@ namespace Multiplayer.Client.Patches
                     !LabOff.Row(514),
                     LoadGameMarker.IsLoadingThread,
                     Multiplayer.Ticking || Multiplayer.ExecutingCmds || SimGuards.SimulatingLongEvent,
-                    LongEventEnd.runningMarkedQueue,
+                    LongEventEnd.runningMarkedQueue || LongEventEnd.runningLoadGameQueue,
                     Scribe.mode != LoadSaveMode.Inactive || ScribeUtil.loading);
 
         public static bool UseLocalIdsFor(bool overrideOn, bool inInterface, bool entry, bool mainThread, bool isLoadGameThread = false) =>

@@ -93,7 +93,7 @@ namespace Multiplayer.Client.Patches
 
             if (Multiplayer.Client != null && LongEventEnd.hostLoadDeferDepth > 0 && action != null)
             {
-                LongEventEnd.hostLoadDeferredWhenFinished.Enqueue(action);
+                LongEventHandler.toExecuteWhenFinished.Add(action);
                 return false;
             }
 
@@ -108,11 +108,13 @@ namespace Multiplayer.Client.Patches
         // inside a tick-marked event (e.g. VEF map spawns after a grav ship landing) saw InInterface == true and got per-PC ids.
         public static bool runningMarkedQueue;
 
-        // Wall 4 (Vlad Scanner 3 Gap #2): fixed deterministic seed for the ExecuteWhenFinished queue of the event that ran Game.LoadGame
-        // (both Joiner fresh load via LongEventEnd and Host in-place reload via hostLoadDeferredWhenFinished).
+        // Wall 4 (Vlad Scanner 3 Gap #2 + Class 4 Engine P0-0): fixed deterministic seed AND symmetric Synced ID bucket
+        // for the ExecuteWhenFinished queue of the event that ran Game.LoadGame (both Joiner fresh load via LongEventEnd
+        // and Host in-place reload via shared LongEventHandler.toExecuteWhenFinished FIFO drain).
         internal static LongEventHandler.QueuedLongEvent armedLoadGameEvent;
         internal static int hostLoadDeferDepth;
-        internal static readonly Queue<Action> hostLoadDeferredWhenFinished = new();
+        internal static int hostLoadToExecuteStartCount;
+        public static bool runningLoadGameQueue;
 
         internal static void ArmLoadGameQueueSeed(LongEventHandler.QueuedLongEvent ev)
         {
@@ -124,20 +126,34 @@ namespace Multiplayer.Client.Patches
         {
             armedLoadGameEvent = null;
             hostLoadDeferDepth = 0;
-            hostLoadDeferredWhenFinished.Clear();
+            hostLoadToExecuteStartCount = 0;
+            runningLoadGameQueue = false;
+        }
+
+        internal static void BeginHostLoadDefer()
+        {
+            if (hostLoadDeferDepth == 0)
+                hostLoadToExecuteStartCount = LongEventHandler.toExecuteWhenFinished.Count;
+            hostLoadDeferDepth++;
         }
 
         internal static void DrainHostLoadDeferredWhenFinished(bool loadFailed)
         {
+            int start = Math.Max(0, Math.Min(hostLoadToExecuteStartCount, LongEventHandler.toExecuteWhenFinished.Count));
+            hostLoadToExecuteStartCount = 0;
+
             if (loadFailed)
             {
-                if (hostLoadDeferredWhenFinished.Count > 0)
-                    Log.Warning($"Multiplayer: Wall 4 dropped {hostLoadDeferredWhenFinished.Count} ExecuteWhenFinished action(s) after failed Host LoadGame");
-                hostLoadDeferredWhenFinished.Clear();
+                int dropped = LongEventHandler.toExecuteWhenFinished.Count - start;
+                if (dropped > 0)
+                {
+                    Log.Warning($"Multiplayer: Wall 4 dropped {dropped} ExecuteWhenFinished action(s) after failed Host LoadGame");
+                    LongEventHandler.toExecuteWhenFinished.RemoveRange(start, dropped);
+                }
                 return;
             }
 
-            if (hostLoadDeferredWhenFinished.Count == 0)
+            if (LongEventHandler.currentEvent != null || LongEventHandler.toExecuteWhenFinished.Count <= start)
                 return;
 
             int worldSeed = Find.World?.ConstantRandSeed ?? 1;
@@ -145,25 +161,37 @@ namespace Multiplayer.Client.Patches
                 "Wall4.LoadGame.ExecuteWhenFinished",
                 EngineWallsCore.ScopeLoadGameWhenFinished,
                 worldSeed);
+            bool prevRunningLoadQueue = runningLoadGameQueue;
+            runningLoadGameQueue = true;
             int depthBefore = Rand.stateStack.Count;
             Rand.PushState(seed);
             try
             {
-                while (hostLoadDeferredWhenFinished.Count > 0)
+                while (LongEventHandler.currentEvent == null)
                 {
-                    var action = hostLoadDeferredWhenFinished.Dequeue();
-                    try
+                    int curStart = Math.Min(start, LongEventHandler.toExecuteWhenFinished.Count);
+                    int count = LongEventHandler.toExecuteWhenFinished.Count - curStart;
+                    if (count <= 0)
+                        break;
+
+                    var batch = LongEventHandler.toExecuteWhenFinished.GetRange(curStart, count);
+                    LongEventHandler.toExecuteWhenFinished.RemoveRange(curStart, count);
+                    for (int i = 0; i < batch.Count; i++)
                     {
-                        action();
-                    }
-                    catch (Exception e)
-                    {
-                        Log.Error("Could not execute post-long-event action. Exception: " + e);
+                        try
+                        {
+                            batch[i]?.Invoke();
+                        }
+                        catch (Exception e)
+                        {
+                            Log.Error("Could not execute post-long-event action. Exception: " + e);
+                        }
                     }
                 }
             }
             finally
             {
+                runningLoadGameQueue = prevRunningLoadQueue;
                 if (Rand.stateStack.Count > depthBefore + 1)
                     RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.HostLoadGame.ExecuteWhenFinished", typeof(LongEventHandler));
                 if (Rand.stateStack.Count > depthBefore)
@@ -175,6 +203,7 @@ namespace Multiplayer.Client.Patches
         public struct EndState
         {
             public bool prevRunning;
+            public bool prevRunningLoadGameQueue;
             public bool pushedRand;
             public bool pushedFaction;
             public bool enteredSimGuards;
@@ -188,6 +217,7 @@ namespace Multiplayer.Client.Patches
         {
             __state = default;
             __state.prevRunning = runningMarkedQueue;
+            __state.prevRunningLoadGameQueue = runningLoadGameQueue;
             if (Multiplayer.Client != null && NewLongEvent.currentEventWasMarked && UnityData.IsInMainThread
                 && LongEventHandler.currentEvent == null && !NewLongEvent.keyIsMpOrSaving && !LabOff.Row(453))
             {
@@ -245,6 +275,7 @@ namespace Multiplayer.Client.Patches
                     worldSeed);
                 __state.loadQueueDepthBefore = Rand.stateStack.Count;
                 Rand.PushState(seed);
+                runningLoadGameQueue = true;
                 __state.pushedLoadQueueSeed = true;
             }
         }
@@ -254,6 +285,7 @@ namespace Multiplayer.Client.Patches
         static void Finalizer(EndState __state)
         {
             runningMarkedQueue = __state.prevRunning;
+            runningLoadGameQueue = __state.prevRunningLoadGameQueue;
 
             // Strict LIFO unwind: Wall 4 load-queue seed -> SimGuards -> faction -> row 456 Rand; each step runs even if an earlier unwind throws.
             try
