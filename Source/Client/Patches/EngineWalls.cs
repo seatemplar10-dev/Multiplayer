@@ -486,4 +486,83 @@ namespace Multiplayer.Client.Patches
                 Log.Error("[Multiplayer] Wall 4: GameComponentUtility.LoadedGame transpiler matched 0 calls!");
         }
     }
+
+    // =========================================================================
+    // Engine Wall 4 Stage Separation (Vlad Scanner 3 Gap #1):
+    // Isolate World.ExposeData (during load) and Game.FinalizeInit (as a whole,
+    // including all Harmony postfixes like Hospitality, EyeGenes3, MojaveMask,
+    // RominaReady) on their own deterministic seeds, Priority.First -> Priority.Last.
+    // =========================================================================
+    internal struct LoadStageRandState
+    {
+        public bool Pushed;
+        public int DepthBefore;
+    }
+
+    [HarmonyPatch(typeof(World), nameof(World.ExposeData))]
+    static class Wall4WorldExposeDataSeedPatch
+    {
+        [HarmonyPriority(Priority.First)]
+        static void Prefix(out LoadStageRandState __state)
+        {
+            __state = default;
+            if (Multiplayer.Client == null)
+                return;
+            if (Scribe.mode != LoadSaveMode.LoadingVars
+                && Scribe.mode != LoadSaveMode.ResolvingCrossRefs
+                && Scribe.mode != LoadSaveMode.PostLoadInit)
+                return;
+
+            int seed = EngineWallsCore.ComputeLoadStageSeed(
+                "Wall4.World.ExposeData",
+                EngineWallsCore.ScopeWorldExposeDataBase + (int)Scribe.mode,
+                1);
+            __state.DepthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            __state.Pushed = true;
+        }
+
+        [HarmonyPriority(Priority.Last)]
+        static void Finalizer(LoadStageRandState __state)
+        {
+            if (!__state.Pushed)
+                return;
+            if (Rand.stateStack.Count > __state.DepthBefore + 1)
+                RandDepthGuard.UnwindIfLeaked(__state.DepthBefore + 1, "Wall4.World.ExposeData", typeof(World));
+            if (Rand.stateStack.Count > __state.DepthBefore)
+                Rand.PopState();
+        }
+    }
+
+    [HarmonyPatch(typeof(Game), nameof(Game.FinalizeInit))]
+    static class Wall4GameFinalizeInitStageSeedPatch
+    {
+        [HarmonyPriority(Priority.First)]
+        static void Prefix(out LoadStageRandState __state)
+        {
+            __state = default;
+            if (Multiplayer.Client == null)
+                return;
+
+            int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+            int seed = EngineWallsCore.ComputeLoadStageSeed(
+                "Wall4.Game.FinalizeInit",
+                EngineWallsCore.ScopeGameFinalizeInitStage,
+                worldSeed);
+            __state.DepthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            __state.Pushed = true;
+        }
+
+        [HarmonyPriority(Priority.Last)]
+        static void Finalizer(LoadStageRandState __state)
+        {
+            if (!__state.Pushed)
+                return;
+            if (Rand.stateStack.Count > __state.DepthBefore + 1)
+                RandDepthGuard.UnwindIfLeaked(__state.DepthBefore + 1, "Wall4.Game.FinalizeInit", typeof(Game));
+            if (Rand.stateStack.Count > __state.DepthBefore)
+                Rand.PopState();
+        }
+    }
 }

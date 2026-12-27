@@ -74,16 +74,30 @@ namespace Multiplayer.Client.Patches
 
     // 1.7 lab (FIXES row 202): with no long event running, vanilla runs the action at once (LongEventHandler.cs:301-303). Inside
     // Multiplayer's ReadExposable that is mid-load; queue it for ScribeUtil.ReadExposable to run after FinalizeLoading.
+    // Wall 4 (Vlad Scanner 3 Gap #2): also defer ExecuteWhenFinished queued during Host in-place Game.LoadGame (where
+    // LongEventHandler.currentEvent == null) so Host drains them right after Game.LoadGame under the exact same fixed seed
+    // as Joiner's ExecuteToExecuteWhenFinished().
     [HarmonyPatch(typeof(LongEventHandler), nameof(LongEventHandler.ExecuteWhenFinished))]
     static class DeferWhenFinishedDuringReadExposable
     {
         static bool Prefix(Action action)
         {
-            if (ScribeUtil.readingExposable == 0 || LongEventHandler.currentEvent != null || !UnityData.IsInMainThread) return true;
-            // lab switch row 202 (package G, 17 Nov): off = old behaviour (action runs at once, mid-load)
-            if (LabOff.Row(202)) return true;
-            ScribeUtil.deferredWhenFinished.Add(action);
-            return false;
+            if (LongEventHandler.currentEvent != null || !UnityData.IsInMainThread)
+                return true;
+
+            if (ScribeUtil.readingExposable != 0 && !LabOff.Row(202))
+            {
+                ScribeUtil.deferredWhenFinished.Add(action);
+                return false;
+            }
+
+            if (Multiplayer.Client != null && LongEventEnd.hostLoadDeferDepth > 0 && action != null)
+            {
+                LongEventEnd.hostLoadDeferredWhenFinished.Enqueue(action);
+                return false;
+            }
+
+            return true;
         }
     }
 
@@ -94,6 +108,69 @@ namespace Multiplayer.Client.Patches
         // inside a tick-marked event (e.g. VEF map spawns after a grav ship landing) saw InInterface == true and got per-PC ids.
         public static bool runningMarkedQueue;
 
+        // Wall 4 (Vlad Scanner 3 Gap #2): fixed deterministic seed for the ExecuteWhenFinished queue of the event that ran Game.LoadGame
+        // (both Joiner fresh load via LongEventEnd and Host in-place reload via hostLoadDeferredWhenFinished).
+        internal static LongEventHandler.QueuedLongEvent armedLoadGameEvent;
+        internal static int hostLoadDeferDepth;
+        internal static readonly Queue<Action> hostLoadDeferredWhenFinished = new();
+
+        internal static void ArmLoadGameQueueSeed(LongEventHandler.QueuedLongEvent ev)
+        {
+            if (ev != null)
+                armedLoadGameEvent = ev;
+        }
+
+        internal static void ClearLoadGameQueueState()
+        {
+            armedLoadGameEvent = null;
+            hostLoadDeferDepth = 0;
+            hostLoadDeferredWhenFinished.Clear();
+        }
+
+        internal static void DrainHostLoadDeferredWhenFinished(bool loadFailed)
+        {
+            if (loadFailed)
+            {
+                if (hostLoadDeferredWhenFinished.Count > 0)
+                    Log.Warning($"Multiplayer: Wall 4 dropped {hostLoadDeferredWhenFinished.Count} ExecuteWhenFinished action(s) after failed Host LoadGame");
+                hostLoadDeferredWhenFinished.Clear();
+                return;
+            }
+
+            if (hostLoadDeferredWhenFinished.Count == 0)
+                return;
+
+            int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+            int seed = EngineWallsCore.ComputeLoadStageSeed(
+                "Wall4.LoadGame.ExecuteWhenFinished",
+                EngineWallsCore.ScopeLoadGameWhenFinished,
+                worldSeed);
+            int depthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            try
+            {
+                while (hostLoadDeferredWhenFinished.Count > 0)
+                {
+                    var action = hostLoadDeferredWhenFinished.Dequeue();
+                    try
+                    {
+                        action();
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Error("Could not execute post-long-event action. Exception: " + e);
+                    }
+                }
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depthBefore + 1)
+                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.HostLoadGame.ExecuteWhenFinished", typeof(LongEventHandler));
+                if (Rand.stateStack.Count > depthBefore)
+                    Rand.PopState();
+            }
+        }
+
         // row 456 (27 Nov): what Prefix changed, so Finalizer undoes exactly that
         public struct EndState
         {
@@ -101,6 +178,8 @@ namespace Multiplayer.Client.Patches
             public bool pushedRand;
             public bool pushedFaction;
             public bool enteredSimGuards;
+            public bool pushedLoadQueueSeed;
+            public int loadQueueDepthBefore;
         }
 
         // row 453 (25 Nov, Fable review): save/restore instead of set/clear, so a nested call cannot clear the outer flag; main thread,
@@ -146,6 +225,28 @@ namespace Multiplayer.Client.Patches
                     }
                 }
             }
+
+            // Wall 4 (Vlad Scanner 3 Gap #2): seed the ExecuteWhenFinished queue of the event that ran Game.LoadGame
+            // (including MpLoading / LoadingLongEvent, which row 453 skips because keyIsMpOrSaving is true).
+            bool matchesArmedLoad = armedLoadGameEvent != null && ReferenceEquals(NewLongEvent.currentQueued, armedLoadGameEvent);
+            if (EngineWallsCore.ShouldSeedLoadGameEndQueue(
+                Multiplayer.Client != null,
+                UnityData.IsInMainThread,
+                LongEventHandler.currentEvent == null,
+                __state.prevRunning,
+                __state.pushedRand,
+                matchesArmedLoad))
+            {
+                armedLoadGameEvent = null;
+                int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+                int seed = EngineWallsCore.ComputeLoadStageSeed(
+                    "Wall4.LoadGame.ExecuteWhenFinished",
+                    EngineWallsCore.ScopeLoadGameWhenFinished,
+                    worldSeed);
+                __state.loadQueueDepthBefore = Rand.stateStack.Count;
+                Rand.PushState(seed);
+                __state.pushedLoadQueueSeed = true;
+            }
         }
 
         // row 453 (25 Nov, Fable review): void finalizer restores the outer value even if a queued action throws, and does not swallow the exception.
@@ -154,29 +255,42 @@ namespace Multiplayer.Client.Patches
         {
             runningMarkedQueue = __state.prevRunning;
 
-            // Strict LIFO unwind: SimGuards -> faction -> Rand; each step runs even if an earlier unwind throws.
+            // Strict LIFO unwind: Wall 4 load-queue seed -> SimGuards -> faction -> row 456 Rand; each step runs even if an earlier unwind throws.
             try
             {
-                try
+                if (__state.pushedLoadQueueSeed)
                 {
-                    if (__state.enteredSimGuards)
-                        SimGuards.ExitLongEvent();
-                }
-                finally
-                {
-                    if (__state.pushedFaction)
-                    {
-                        var f = FactionExtensions.PopFaction();
-                        if (f != null)
-                            foreach (var map in Find.Maps)
-                                map.MpComp().SetFaction(f);
-                    }
+                    if (Rand.stateStack.Count > __state.loadQueueDepthBefore + 1)
+                        RandDepthGuard.UnwindIfLeaked(__state.loadQueueDepthBefore + 1, "Wall4.LoadGame.ExecuteWhenFinished", typeof(LongEventHandler));
+                    if (Rand.stateStack.Count > __state.loadQueueDepthBefore)
+                        Rand.PopState();
                 }
             }
             finally
             {
-                if (__state.pushedRand)
-                    Rand.PopState();
+                try
+                {
+                    try
+                    {
+                        if (__state.enteredSimGuards)
+                            SimGuards.ExitLongEvent();
+                    }
+                    finally
+                    {
+                        if (__state.pushedFaction)
+                        {
+                            var f = FactionExtensions.PopFaction();
+                            if (f != null)
+                                foreach (var map in Find.Maps)
+                                    map.MpComp().SetFaction(f);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (__state.pushedRand)
+                        Rand.PopState();
+                }
             }
         }
 

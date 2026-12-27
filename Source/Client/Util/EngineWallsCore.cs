@@ -121,4 +121,23 @@ public static class EngineWallsCore
             return (int)h;
         }
     }
+
+    // Wall 4 (Vlad Scanner 3 gap fixes): stage-level load seeds and post-load ExecuteWhenFinished queue policy.
+    public const int ScopeWorldExposeDataBase = 0x40000;
+    public const int ScopeGameFinalizeInitStage = 0x40010;
+    public const int ScopeLoadGameWhenFinished = 0x50001;
+
+    public static int ComputeLoadStageSeed(string stageName, int scopeId, int worldConstantSeed) =>
+        ComputeComponentLoadSeed(stageName, scopeId, worldConstantSeed);
+
+    public static bool ShouldSeedLoadGameEndQueue(
+        bool inMp,
+        bool mainThread,
+        bool currentEventIsNull,
+        bool prevRunningMarkedQueue,
+        bool alreadyPushedRand,
+        bool matchesArmedLoadEvent)
+    {
+        return inMp && mainThread && currentEventIsNull && !prevRunningMarkedQueue && !alreadyPushedRand && matchesArmedLoadEvent;
+    }
 }

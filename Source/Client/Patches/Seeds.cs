@@ -33,20 +33,52 @@ namespace Multiplayer.Client
     [HarmonyPatch(nameof(Game.LoadGame))]
     public static class SeedGameLoad
     {
-        static void Prefix(ref bool __state)
+        public struct LoadSeedState
         {
+            public bool PushedRand;
+            public bool DeferredHostQueue;
+        }
+
+        static void Prefix(out LoadSeedState __state)
+        {
+            __state = default;
             Patches.StatWorkerGetValuePatch.ClearUiCaches();
             Rand.PushState();
-            __state = true;
+            __state.PushedRand = true;
 
             if (Multiplayer.Client == null) return;
             Rand.Seed = 1;
+
+            // Wall 4 (Vlad Scanner 3 Gap #2): arm ExecuteWhenFinished queue seeding on both Joiner (inside LongEvent)
+            // and Host in-place reload (currentEvent == null, deferred until right after Game.LoadGame returns).
+            if (LongEventHandler.currentEvent != null)
+            {
+                Patches.LongEventEnd.ArmLoadGameQueueSeed(LongEventHandler.currentEvent);
+            }
+            else if (UnityData.IsInMainThread)
+            {
+                Patches.LongEventEnd.hostLoadDeferDepth++;
+                __state.DeferredHostQueue = true;
+            }
         }
 
-        static void Finalizer(bool __state)
+        static void Finalizer(LoadSeedState __state, Exception __exception)
         {
-            if (__state)
-                Rand.PopState();
+            try
+            {
+                if (__state.PushedRand)
+                    Rand.PopState();
+            }
+            finally
+            {
+                if (__state.DeferredHostQueue)
+                {
+                    if (Patches.LongEventEnd.hostLoadDeferDepth > 0)
+                        Patches.LongEventEnd.hostLoadDeferDepth--;
+                    if (Patches.LongEventEnd.hostLoadDeferDepth == 0)
+                        Patches.LongEventEnd.DrainHostLoadDeferredWhenFinished(__exception != null);
+                }
+            }
         }
     }
 

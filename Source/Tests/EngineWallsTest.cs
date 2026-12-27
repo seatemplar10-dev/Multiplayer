@@ -111,4 +111,20 @@ public class EngineWallsTest
         s1.Should().NotBe(sOtherComp);
         s1.Should().NotBe(sOtherWorld);
     }
+
+    [Test]
+    public void Wall4_StageAndLoadQueueSeeds_DistinctAndPolicyExact()
+    {
+        int wLoad = EngineWallsCore.ComputeLoadStageSeed("Wall4.World.ExposeData", EngineWallsCore.ScopeWorldExposeDataBase + 1, 1);
+        int wPost = EngineWallsCore.ComputeLoadStageSeed("Wall4.World.ExposeData", EngineWallsCore.ScopeWorldExposeDataBase + 4, 1);
+        int gFin = EngineWallsCore.ComputeLoadStageSeed("Wall4.Game.FinalizeInit", EngineWallsCore.ScopeGameFinalizeInitStage, 999);
+        int qEnd = EngineWallsCore.ComputeLoadStageSeed("Wall4.LoadGame.ExecuteWhenFinished", EngineWallsCore.ScopeLoadGameWhenFinished, 999);
+
+        wLoad.Should().NotBe(wPost);
+        gFin.Should().NotBe(qEnd);
+        EngineWallsCore.ShouldSeedLoadGameEndQueue(true, true, true, false, false, true).Should().BeTrue();
+        EngineWallsCore.ShouldSeedLoadGameEndQueue(true, true, true, false, false, false).Should().BeFalse();
+        EngineWallsCore.ShouldSeedLoadGameEndQueue(true, true, true, false, true, true).Should().BeFalse();
+        EngineWallsCore.ShouldSeedLoadGameEndQueue(false, true, true, false, false, true).Should().BeFalse();
+    }
 }
