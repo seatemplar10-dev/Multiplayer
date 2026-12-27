@@ -1,3 +1,5 @@
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -288,10 +290,21 @@ public static class ColonistBarTimeControl
     private static float flashInterval = 6f;
     private static Color flashColor = Color.red;
 
+    // Optional integration with UI Rethemed - Colonist Portrait (3847790828):
+    // when its themed bar is active, anchor below its actual rendered Cluster.frame (which includes
+    // titles and weapon strips) instead of vanilla GroupFrameRect so || and Dialogs never overlap portraits.
+    private static bool uiRethemedProbed;
+    private static Func<bool> uiRethemedBarOn;
+    private static FieldInfo uiRethemedClustersField;
+    private static FieldInfo uiRethemedClusterFrameField;
+
     private static bool IsSpectator =>
         Multiplayer.Client != null &&
         Multiplayer.RealPlayerFaction == Multiplayer.WorldComp.spectatorFaction;
 
+    // Priority above Priority.First (800) so mouse events on || and Dialogs are handled and consumed
+    // BEFORE colonist-bar replacement mods (e.g. UI Rethemed at Priority 800 returning false).
+    [HarmonyPriority(Priority.First + 100)]
     static bool Prefix(ref bool __state)
     {
         if (IsSpectator)
@@ -312,6 +325,145 @@ public static class ColonistBarTimeControl
             DrawButtons();
     }
 
+    private static bool TryGetGroupButtonAnchor(ColonistBar bar, int group, out float anchorX, out float anchorY)
+    {
+        anchorX = 0f;
+        anchorY = 0f;
+
+        if (!uiRethemedProbed)
+        {
+            uiRethemedProbed = true;
+            try
+            {
+                var partType = AccessTools.TypeByName("UIRethemed.ColonistPortrait.PortraitPart");
+                var layoutType = AccessTools.TypeByName("UIRethemed.ColonistPortrait.BarLayout");
+                var clusterType = AccessTools.TypeByName("UIRethemed.ColonistPortrait.Cluster");
+                var barOnGetter = partType != null ? AccessTools.PropertyGetter(partType, "BarOn") : null;
+                if (barOnGetter != null && layoutType != null && clusterType != null)
+                {
+                    uiRethemedBarOn = AccessTools.MethodDelegate<Func<bool>>(barOnGetter);
+                    uiRethemedClustersField = AccessTools.Field(layoutType, "Clusters");
+                    uiRethemedClusterFrameField = AccessTools.Field(clusterType, "frame");
+                }
+            }
+            catch (Exception)
+            {
+                uiRethemedBarOn = null;
+                uiRethemedClustersField = null;
+                uiRethemedClusterFrameField = null;
+            }
+        }
+
+        if (uiRethemedBarOn != null && uiRethemedClustersField != null && uiRethemedClusterFrameField != null)
+        {
+            try
+            {
+                if (uiRethemedBarOn() && uiRethemedClustersField.GetValue(null) is IList clusters && group >= 0 && group < clusters.Count)
+                {
+                    var cluster = clusters[group];
+                    if (cluster == null || !(uiRethemedClusterFrameField.GetValue(cluster) is Rect frame) || frame.width <= 0f || frame.height <= 0f)
+                        return false; // Folded-into-square or hidden cluster: skip rather than clamping parked (-10000) coords
+
+                    const float gap = 4f;
+                    float totalW = btnWidth + 70f;
+                    Rect below = new Rect(frame.x, frame.yMax + gap, totalW, btnHeight);
+
+                    // If UI Rethemed stacked another row right beneath this frame (ShelfGap = 6px), avoid covering row 2:
+                    // first try placing beside the frame on the right; if that overlaps or overflows screen, drop below the lowest blocking frame.
+                    bool belowBlocked = false;
+                    float lowestBlockerYMax = frame.yMax;
+                    for (int i = 0; i < clusters.Count; i++)
+                    {
+                        if (i == group) continue;
+                        var otherObj = clusters[i];
+                        if (otherObj == null || !(uiRethemedClusterFrameField.GetValue(otherObj) is Rect other) || other.width <= 0f || other.height <= 0f)
+                            continue;
+                        if (below.Overlaps(other))
+                        {
+                            belowBlocked = true;
+                            if (other.yMax > lowestBlockerYMax)
+                                lowestBlockerYMax = other.yMax;
+                        }
+                    }
+
+                    if (!belowBlocked)
+                    {
+                        anchorX = frame.x;
+                        anchorY = frame.yMax + gap;
+                        return true;
+                    }
+
+                    Rect rightCandidate = new Rect(frame.xMax + gap, frame.y, totalW, btnHeight);
+                    bool rightBlocked = rightCandidate.xMax > UI.screenWidth - 4f;
+                    if (!rightBlocked)
+                    {
+                        for (int i = 0; i < clusters.Count; i++)
+                        {
+                            if (i == group) continue;
+                            var otherObj = clusters[i];
+                            if (otherObj == null || !(uiRethemedClusterFrameField.GetValue(otherObj) is Rect other) || other.width <= 0f || other.height <= 0f)
+                                continue;
+                            if (rightCandidate.Overlaps(other))
+                            {
+                                rightBlocked = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!rightBlocked)
+                    {
+                        anchorX = rightCandidate.x;
+                        anchorY = rightCandidate.y;
+                        return true;
+                    }
+
+                    // Drop below the lowest overlapping shelf
+                    for (int pass = 0; pass < clusters.Count; pass++)
+                    {
+                        Rect dropped = new Rect(frame.x, lowestBlockerYMax + gap, totalW, btnHeight);
+                        bool extended = false;
+                        for (int i = 0; i < clusters.Count; i++)
+                        {
+                            if (i == group) continue;
+                            var otherObj = clusters[i];
+                            if (otherObj == null || !(uiRethemedClusterFrameField.GetValue(otherObj) is Rect other) || other.width <= 0f || other.height <= 0f)
+                                continue;
+                            if (dropped.Overlaps(other) && other.yMax > lowestBlockerYMax)
+                            {
+                                lowestBlockerYMax = other.yMax;
+                                extended = true;
+                            }
+                        }
+                        if (!extended) break;
+                    }
+
+                    anchorX = frame.x;
+                    anchorY = lowestBlockerYMax + gap;
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // Fall back to vanilla GroupFrameRect on any unexpected UI mod state
+            }
+        }
+
+        try
+        {
+            Rect groupBar = bar.drawer.GroupFrameRect(group);
+            if (groupBar.width <= 0f || groupBar.height <= 0f || groupBar.x < -5000f || groupBar.y < -5000f)
+                return false;
+            anchorX = groupBar.x;
+            anchorY = groupBar.yMax;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     static void DrawButtons()
     {
         if (Multiplayer.Client == null) return;
@@ -323,34 +475,43 @@ public static class ColonistBarTimeControl
         foreach (var entry in bar.Entries)
         {
             if (curGroup == entry.group) continue;
+            curGroup = entry.group;
 
             ITickable entryTickable = entry.map?.AsyncTime();
             if (entryTickable == null) entryTickable = Multiplayer.AsyncWorldTime;
 
-            Rect groupBar = bar.drawer.GroupFrameRect(entry.group);
-            float drawXPos = groupBar.x;
+            if (!TryGetGroupButtonAnchor(bar, entry.group, out float rawX, out float rawY))
+                continue;
+
+            float drawXPos = Mathf.Clamp(rawX, 4f, Mathf.Max(4f, UI.screenWidth - btnWidth - 74f));
+            float drawYPos = Mathf.Clamp(rawY, 4f, Mathf.Max(4f, UI.screenHeight - btnHeight - 40f));
             Color bgColor = (entryTickable.ActualRateMultiplier(TimeSpeed.Normal) == 0f) ? pauseBgColor : normalBgColor;
-            Vector2 flashPos = new Vector2(drawXPos + btnWidth / 2, groupBar.yMax + btnHeight / 2);
+            Vector2 flashPos = new Vector2(drawXPos + btnWidth / 2, drawYPos + btnHeight / 2);
+
+            List<FloatMenuOption> options = GetBlockingWindowOptions(entry, entryTickable);
 
             if (Multiplayer.GameComp.asyncTime)
             {
-                Rect button = new Rect(drawXPos, groupBar.yMax, btnWidth, btnHeight);
+                Rect button = new Rect(drawXPos, drawYPos, btnWidth, btnHeight);
 
                 if (entry.map != null)
                 {
                     MpTimeControls.TimeControlButton(button, bgColor, entryTickable);
+                    GenUI.AbsorbClicksInRect(button);
                     drawXPos += TimeControls.TimeButSize.x;
                 }
                 else if (entryTickable.ActualRateMultiplier(TimeSpeed.Normal) == 0f)
                 {
-                    MpTimeControls.TimeIndicateBlockingPause(button, bgColor);
+                    MpTimeControls.TimeIndicateBlockingPause(button, bgColor, options);
+                    GenUI.AbsorbClicksInRect(button);
                     drawXPos += TimeControls.TimeButSize.x;
                 }
             }
             else if (entryTickable.TickRateMultiplier(TimeSpeed.Normal) == 0f)
             {
-                Rect button = new Rect(drawXPos, groupBar.yMax, btnWidth, btnHeight);
-                MpTimeControls.TimeIndicateBlockingPause(button, bgColor);
+                Rect button = new Rect(drawXPos, drawYPos, btnWidth, btnHeight);
+                MpTimeControls.TimeIndicateBlockingPause(button, bgColor, options);
+                GenUI.AbsorbClicksInRect(button);
                 drawXPos += TimeControls.TimeButSize.x;
 
                 float pauseTime = flashDict.GetValueOrDefault(flashPos);
@@ -372,11 +533,12 @@ public static class ColonistBarTimeControl
                 flashDict.Remove(flashPos);
             }
 
-            List<FloatMenuOption> options = GetBlockingWindowOptions(entry, entryTickable);
             if (!options.NullOrEmpty())
-                DrawWindowShortcuts(new Rect(drawXPos, groupBar.yMax, 70, btnHeight), bgColor, options);
-
-            curGroup = entry.group;
+            {
+                Rect dialogBtn = new Rect(drawXPos, drawYPos, 70, btnHeight);
+                DrawWindowShortcuts(dialogBtn, bgColor, options);
+                GenUI.AbsorbClicksInRect(dialogBtn);
+            }
         }
     }
 
@@ -453,10 +615,11 @@ static class MainButtonWorldTimeControl
 
 static class MpTimeControls
 {
-    public static void TimeIndicateBlockingPause(Rect button, Color bgColor)
+    public static void TimeIndicateBlockingPause(Rect button, Color bgColor, List<FloatMenuOption> options = null)
     {
         Widgets.DrawRectFast(button, bgColor);
-        Widgets.ButtonImage(button, TexButton.SpeedButtonTextures[0], doMouseoverSound: false);
+        if (Widgets.ButtonImage(button, TexButton.SpeedButtonTextures[0], doMouseoverSound: !options.NullOrEmpty()) && !options.NullOrEmpty())
+            Find.WindowStack.Add(new FloatMenu(options));
     }
 
     public static void TimeControlButton(Rect button, Color bgColor, ITickable tickable)
