@@ -12,12 +12,30 @@ using Verse.Grammar;
 
 namespace Multiplayer.Client
 {
+    [HarmonyPatch(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.TrySetChoices))]
+    static class SeedChoiceLetterGrowthMoment
+    {
+        static void Prefix(ChoiceLetter_GrowthMoment __instance, ref bool __state)
+        {
+            if (Multiplayer.Client == null || __instance?.pawn == null) return;
+            Rand.PushState(Gen.HashCombineInt(__instance.pawn.thingIDNumber, __instance.arrivalTick));
+            __state = true;
+        }
+
+        static void Finalizer(bool __state)
+        {
+            if (__state)
+                Rand.PopState();
+        }
+    }
+
     [HarmonyPatch(typeof(Game))]
     [HarmonyPatch(nameof(Game.LoadGame))]
     public static class SeedGameLoad
     {
         static void Prefix(ref bool __state)
         {
+            Patches.StatWorkerGetValuePatch.ClearUiCaches();
             Rand.PushState();
             __state = true;
 

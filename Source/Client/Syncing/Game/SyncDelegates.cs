@@ -463,14 +463,7 @@ namespace Multiplayer.Client
             Find.LetterStack.RemoveLetter(letter);
         }
 
-        // The letter tries to generate the options when opened. Make the picks seeded, so all players will get the same ones.
-        [MpPrefix(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.TrySetChoices))]
-        static void PreLetterChoices(ChoiceLetter_GrowthMoment __instance)
-            => Rand.PushState(Gen.HashCombineInt(__instance.pawn.thingIDNumber, __instance.arrivalTick));
-
-        [MpPostfix(typeof(ChoiceLetter_GrowthMoment), nameof(ChoiceLetter_GrowthMoment.TrySetChoices))]
-        static void PostLetterChoices()
-            => Rand.PopState();
+        // Growth moment TrySetChoices Rand seeding moved to SeedChoiceLetterGrowthMoment (Finalizer-safe, Wall 3) below.
 
         static void InitDevTools()
         {

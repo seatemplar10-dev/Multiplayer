@@ -13,12 +13,24 @@ namespace Multiplayer.Client.Patches
     {
         // Start at -2 because -1 is sometimes used as the uninitialized marker
         private static int localIds = -2;
+        // Separate negative range for non-simulation/UI-isolated allocations (Engine Wall 1C)
+        private static int nonSimLocalIds = global::Multiplayer.Client.Util.EngineWallsCore.NonSimLocalIdStart;
 
         public static bool useLocalIdsOverride;
 
-        private static bool UseLocalIds => Multiplayer.Client != null && UseLocalIdsFor(
-            useLocalIdsOverride, Multiplayer.InInterface, Current.ProgramState == ProgramState.Entry,
-            UnityData.IsInMainThread, LoadGameMarker.IsLoadingThread);
+        private static global::Multiplayer.Client.Util.LocalIdBucket CurrentBucket =>
+            Multiplayer.Client == null
+                ? global::Multiplayer.Client.Util.LocalIdBucket.Synced
+                : global::Multiplayer.Client.Util.EngineWallsCore.ResolveLocalIdBucket(
+                    useLocalIdsOverride,
+                    Multiplayer.InInterface,
+                    Current.ProgramState == ProgramState.Entry,
+                    UnityData.IsInMainThread,
+                    !LabOff.Row(514),
+                    LoadGameMarker.IsLoadingThread,
+                    Multiplayer.Ticking || Multiplayer.ExecutingCmds || SimGuards.SimulatingLongEvent,
+                    LongEventEnd.runningMarkedQueue,
+                    Scribe.mode != LoadSaveMode.Inactive || ScribeUtil.loading);
 
         public static bool UseLocalIdsFor(bool overrideOn, bool inInterface, bool entry, bool mainThread, bool isLoadGameThread = false) =>
             global::Multiplayer.Client.Util.LocalIdRule.UseLocal(overrideOn, inInterface, entry, mainThread, !LabOff.Row(514), isLoadGameThread);
@@ -30,18 +42,21 @@ namespace Multiplayer.Client.Patches
         {
             if (startLogged || LabOff.Row(514)) return;
             startLogged = true;
-            Log.Message("[Multiplayer] row 514: unique ids asked for off the main thread stay local");
+            Log.Message("[Multiplayer] row 514 + Wall 1C: non-sim and off-thread unique ids stay local in isolated range");
         }
 
-        static bool Prefix()
+        static bool Prefix(out global::Multiplayer.Client.Util.LocalIdBucket __state)
         {
-            return !UseLocalIds;
+            __state = CurrentBucket;
+            return __state == global::Multiplayer.Client.Util.LocalIdBucket.Synced;
         }
 
-        static void Postfix(ref int __result)
+        static void Postfix(ref int __result, global::Multiplayer.Client.Util.LocalIdBucket __state)
         {
-            if (UseLocalIds)
+            if (__state == global::Multiplayer.Client.Util.LocalIdBucket.OrderLocal)
                 __result = Interlocked.Decrement(ref localIds) + 1;
+            else if (__state == global::Multiplayer.Client.Util.LocalIdBucket.NonSimIsolated)
+                __result = Interlocked.Decrement(ref nonSimLocalIds) + 1;
         }
     }
 

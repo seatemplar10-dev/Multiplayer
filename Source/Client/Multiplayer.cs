@@ -244,6 +244,7 @@ namespace Multiplayer.Client
                 VTRSync.Reset();
                 Patches.SimGuards.Clear();   // 1.7 lab: guard frames and the C9 pin never carry over (FIXES row 97)
                 Patches.PatchTickmanagerPlayerCanControlGetter.ClearCache();
+                Patches.StatWorkerGetValuePatch.ClearUiCaches();
 
                 Find.WindowStack?.WindowOfType<ServerBrowser>()?.Cleanup(true);
                 SyncFieldUtil.ClearAllBufferedChanges();

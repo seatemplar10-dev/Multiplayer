@@ -1,0 +1,489 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using Multiplayer.Client.Util;
+using RimWorld;
+using RimWorld.Planet;
+using Verse;
+
+namespace Multiplayer.Client.Patches
+{
+    // =========================================================================
+    // Engine Wall 1C (Save Leak Alarm): Detect UI/non-sim isolated local IDs
+    // (<= EngineWallsCore.NonSimLocalIdStart) ever reaching Scribe Saving.
+    // =========================================================================
+    [HarmonyPatch(typeof(Thing), nameof(Thing.ExposeData))]
+    static class Wall1ThingSaveLeakAlarm
+    {
+        static void Prefix(Thing __instance)
+        {
+            if (Multiplayer.Client == null || Scribe.mode != LoadSaveMode.Saving || __instance == null)
+                return;
+            if (__instance.def != null && !__instance.def.HasThingIDNumber)
+                return;
+            if (EngineWallsCore.IsNonSimLeakId(__instance.thingIDNumber) || __instance.thingIDNumber < -1)
+            {
+                Log.ErrorOnce(
+                    $"[Multiplayer] Wall 1: local/UI Thing ID {__instance.thingIDNumber} leaked into save on {__instance.GetType().FullName} ({__instance.def?.defName ?? "null"})",
+                    __instance.GetType().FullName.GetHashCode() ^ 0x57A11001);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Hediff), nameof(Hediff.ExposeData))]
+    static class Wall1HediffSaveLeakAlarm
+    {
+        static void Prefix(Hediff __instance)
+        {
+            if (Multiplayer.Client == null || Scribe.mode != LoadSaveMode.Saving || __instance == null)
+                return;
+            if (EngineWallsCore.IsNonSimLeakId(__instance.loadID) || __instance.loadID < -1)
+            {
+                Log.ErrorOnce(
+                    $"[Multiplayer] Wall 1: local/UI Hediff ID {__instance.loadID} leaked into save on {__instance.GetType().FullName} ({__instance.def?.defName ?? "null"})",
+                    __instance.GetType().FullName.GetHashCode() ^ 0x57A11002);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Bill), nameof(Bill.ExposeData))]
+    static class Wall1BillSaveLeakAlarm
+    {
+        static void Prefix(Bill __instance)
+        {
+            if (Multiplayer.Client == null || Scribe.mode != LoadSaveMode.Saving || __instance == null)
+                return;
+            if (EngineWallsCore.IsNonSimLeakId(__instance.loadID) || __instance.loadID < -1)
+            {
+                Log.ErrorOnce(
+                    $"[Multiplayer] Wall 1: local/UI Bill ID {__instance.loadID} leaked into save on {__instance.GetType().FullName} ({__instance.recipe?.defName ?? "null"})",
+                    __instance.GetType().FullName.GetHashCode() ^ 0x57A11003);
+            }
+        }
+    }
+
+    // =========================================================================
+    // Engine Wall 2 (Vlad's Rand Depth Safety Net):
+    // Around each Thing.DoTick in TickList.Tick and each Component tick in
+    // MapComponentUtility / WorldComponentUtility / GameComponentUtility:
+    // record Rand.stateStack.Count before the call and unwind any leaked
+    // Rand.PushState(s) immediately in finally, logging the exact culprit so
+    // an exception or missing PopState in one mod can never corrupt the map's
+    // or world's RNG stream for the next thing/component.
+    // =========================================================================
+    public static class RandDepthGuard
+    {
+        internal static void UnwindIfLeaked(int expectedDepth, string site, object culprit)
+        {
+            int leaked = EngineWallsCore.ComputeLeakedRandDepth(expectedDepth, Rand.stateStack.Count);
+            if (leaked <= 0)
+                return;
+
+            while (Rand.stateStack.Count > expectedDepth)
+                Rand.PopState();
+
+            string typeName = culprit?.GetType().FullName ?? "null";
+            string label = culprit is Thing t ? $"{t.def?.defName ?? "?"}#{t.thingIDNumber}" : culprit?.ToString() ?? "null";
+            Log.ErrorOnce(
+                $"[Multiplayer] Wall 2 ({site}): unwound {leaked} leaked Rand.PushState(s) from {typeName} ({label})",
+                (int)EngineWallsCore.Fnv1a32(site + ":" + typeName) ^ 0x57A12000);
+        }
+
+        public static void DoTickGuarded(Thing thing)
+        {
+            if (Multiplayer.Client == null || thing == null)
+            {
+                thing?.DoTick();
+                return;
+            }
+
+            int depth = Rand.stateStack.Count;
+            try
+            {
+                thing.DoTick();
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depth)
+                    UnwindIfLeaked(depth, "TickList.Tick", thing);
+            }
+        }
+
+        public static void MapComponentTickGuarded(MapComponent comp)
+        {
+            if (Multiplayer.Client == null || comp == null)
+            {
+                comp?.MapComponentTick();
+                return;
+            }
+
+            int depth = Rand.stateStack.Count;
+            try
+            {
+                comp.MapComponentTick();
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depth)
+                    UnwindIfLeaked(depth, "MapComponentTick", comp);
+            }
+        }
+
+        public static void WorldComponentTickGuarded(WorldComponent comp)
+        {
+            if (Multiplayer.Client == null || comp == null)
+            {
+                comp?.WorldComponentTick();
+                return;
+            }
+
+            int depth = Rand.stateStack.Count;
+            try
+            {
+                comp.WorldComponentTick();
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depth)
+                    UnwindIfLeaked(depth, "WorldComponentTick", comp);
+            }
+        }
+
+        public static void GameComponentTickGuarded(GameComponent comp)
+        {
+            if (Multiplayer.Client == null || comp == null)
+            {
+                comp?.GameComponentTick();
+                return;
+            }
+
+            int depth = Rand.stateStack.Count;
+            try
+            {
+                comp.GameComponentTick();
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depth)
+                    UnwindIfLeaked(depth, "GameComponentTick", comp);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(TickList), nameof(TickList.Tick))]
+    static class Wall2TickListRandDepthPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(Thing), nameof(Thing.DoTick));
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(RandDepthGuard), nameof(RandDepthGuard.DoTickGuarded));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else
+                {
+                    yield return ci;
+                }
+            }
+
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 2: TickList.Tick transpiler matched 0 Thing.DoTick calls!");
+        }
+    }
+
+    [HarmonyPatch(typeof(MapComponentUtility), nameof(MapComponentUtility.MapComponentTick))]
+    static class Wall2MapComponentTickRandDepthPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(MapComponent), nameof(MapComponent.MapComponentTick));
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(RandDepthGuard), nameof(RandDepthGuard.MapComponentTickGuarded));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else
+                {
+                    yield return ci;
+                }
+            }
+
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 2: MapComponentUtility.MapComponentTick transpiler matched 0 calls!");
+        }
+    }
+
+    [HarmonyPatch(typeof(WorldComponentUtility), nameof(WorldComponentUtility.WorldComponentTick))]
+    static class Wall2WorldComponentTickRandDepthPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(WorldComponent), nameof(WorldComponent.WorldComponentTick));
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(RandDepthGuard), nameof(RandDepthGuard.WorldComponentTickGuarded));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else
+                {
+                    yield return ci;
+                }
+            }
+
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 2: WorldComponentUtility.WorldComponentTick transpiler matched 0 calls!");
+        }
+    }
+
+    [HarmonyPatch(typeof(GameComponentUtility), nameof(GameComponentUtility.GameComponentTick))]
+    static class Wall2GameComponentTickRandDepthPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(GameComponent), nameof(GameComponent.GameComponentTick));
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(RandDepthGuard), nameof(RandDepthGuard.GameComponentTickGuarded));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else
+                {
+                    yield return ci;
+                }
+            }
+
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 2: GameComponentUtility.GameComponentTick transpiler matched 0 calls!");
+        }
+    }
+
+    // =========================================================================
+    // Engine Wall 4 (Vlad's Loading Isolation):
+    // Seed each mod's MapComponent.FinalizeInit, WorldComponent.FinalizeInit,
+    // GameComponent.FinalizeInit, and GameComponent.LoadedGame individually with
+    // a deterministic FNV-1a type-name seed so one mod's extra/missing Rand draw
+    // during LoadGame can NEVER shift any subsequent mod's rolls.
+    // Also unwinds any leaked PushState from that component and logs the culprit.
+    // =========================================================================
+    public static class LoadSeedGuard
+    {
+        private const int ScopeWorldFinalize = 0x10001;
+        private const int ScopeGameFinalize = 0x20001;
+        private const int ScopeGameLoaded = 0x30001;
+
+        public static void InvokeMapFinalizeInit(MapComponent comp)
+        {
+            if (Multiplayer.Client == null || comp == null)
+            {
+                comp?.FinalizeInit();
+                return;
+            }
+
+            int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+            int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, comp.map?.uniqueID ?? 0, worldSeed);
+            int depthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            try
+            {
+                comp.FinalizeInit();
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depthBefore + 1)
+                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.MapFinalizeInit", comp);
+                if (Rand.stateStack.Count > depthBefore)
+                    Rand.PopState();
+            }
+        }
+
+        public static void InvokeWorldFinalizeInit(WorldComponent comp, bool fromLoad)
+        {
+            if (Multiplayer.Client == null || comp == null)
+            {
+                comp?.FinalizeInit(fromLoad);
+                return;
+            }
+
+            int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+            int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, ScopeWorldFinalize, worldSeed);
+            int depthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            try
+            {
+                comp.FinalizeInit(fromLoad);
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depthBefore + 1)
+                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.WorldFinalizeInit", comp);
+                if (Rand.stateStack.Count > depthBefore)
+                    Rand.PopState();
+            }
+        }
+
+        public static void InvokeGameFinalizeInit(GameComponent comp)
+        {
+            if (Multiplayer.Client == null || comp == null)
+            {
+                comp?.FinalizeInit();
+                return;
+            }
+
+            int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+            int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, ScopeGameFinalize, worldSeed);
+            int depthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            try
+            {
+                comp.FinalizeInit();
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depthBefore + 1)
+                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.GameFinalizeInit", comp);
+                if (Rand.stateStack.Count > depthBefore)
+                    Rand.PopState();
+            }
+        }
+
+        public static void InvokeGameLoadedGame(GameComponent comp)
+        {
+            if (Multiplayer.Client == null || comp == null)
+            {
+                comp?.LoadedGame();
+                return;
+            }
+
+            int worldSeed = Find.World?.ConstantRandSeed ?? 1;
+            int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, ScopeGameLoaded, worldSeed);
+            int depthBefore = Rand.stateStack.Count;
+            Rand.PushState(seed);
+            try
+            {
+                comp.LoadedGame();
+            }
+            finally
+            {
+                if (Rand.stateStack.Count > depthBefore + 1)
+                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.GameLoadedGame", comp);
+                if (Rand.stateStack.Count > depthBefore)
+                    Rand.PopState();
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(MapComponentUtility), nameof(MapComponentUtility.FinalizeInit))]
+    static class Wall4MapFinalizeInitSeedPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(MapComponent), nameof(MapComponent.FinalizeInit));
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(LoadSeedGuard), nameof(LoadSeedGuard.InvokeMapFinalizeInit));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else yield return ci;
+            }
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 4: MapComponentUtility.FinalizeInit transpiler matched 0 calls!");
+        }
+    }
+
+    [HarmonyPatch(typeof(WorldComponentUtility), nameof(WorldComponentUtility.FinalizeInit))]
+    static class Wall4WorldFinalizeInitSeedPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(WorldComponent), nameof(WorldComponent.FinalizeInit), new[] { typeof(bool) });
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(LoadSeedGuard), nameof(LoadSeedGuard.InvokeWorldFinalizeInit));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else yield return ci;
+            }
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 4: WorldComponentUtility.FinalizeInit transpiler matched 0 calls!");
+        }
+    }
+
+    [HarmonyPatch(typeof(GameComponentUtility), nameof(GameComponentUtility.FinalizeInit))]
+    static class Wall4GameFinalizeInitSeedPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(GameComponent), nameof(GameComponent.FinalizeInit));
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(LoadSeedGuard), nameof(LoadSeedGuard.InvokeGameFinalizeInit));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else yield return ci;
+            }
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 4: GameComponentUtility.FinalizeInit transpiler matched 0 calls!");
+        }
+    }
+
+    [HarmonyPatch(typeof(GameComponentUtility), nameof(GameComponentUtility.LoadedGame))]
+    static class Wall4GameLoadedGameSeedPatch
+    {
+        private static readonly MethodInfo Target = AccessTools.Method(typeof(GameComponent), nameof(GameComponent.LoadedGame));
+        private static readonly MethodInfo Replacement = AccessTools.Method(typeof(LoadSeedGuard), nameof(LoadSeedGuard.InvokeGameLoadedGame));
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
+        {
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.Calls(Target))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, Replacement).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else yield return ci;
+            }
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 4: GameComponentUtility.LoadedGame transpiler matched 0 calls!");
+        }
+    }
+}

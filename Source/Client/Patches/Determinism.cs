@@ -130,10 +130,18 @@ namespace Multiplayer.Client.Patches
         }
     }
 
+    // Engine Wall 1B: positive simulation gate for WealthWatcher.ForceRecount (keeps Map.FinalizeLoading allowDuringInit=true).
     [HarmonyPatch(typeof(WealthWatcher), nameof(WealthWatcher.ForceRecount))]
     static class WealthWatcherRecalc
     {
-        static bool Prefix() => Multiplayer.Client == null || !Multiplayer.InInterface;
+        static bool Prefix(bool allowDuringInit) =>
+            Util.EngineWallsCore.AllowWealthForceRecount(
+                Multiplayer.Client != null,
+                allowDuringInit,
+                UnityData.IsInMainThread,
+                Multiplayer.Ticking,
+                Multiplayer.ExecutingCmds,
+                SimGuards.SimulatingLongEvent);
     }
 
     [HarmonyPatch(typeof(FloodFillerFog), nameof(FloodFillerFog.FloodUnfog))]
@@ -523,73 +531,98 @@ namespace Multiplayer.Client.Patches
         }
     }
 
+    // Engine Wall 1A: Separate per-worker UI store for StatWorker.temporaryStatCache.
+    // Replaces the legacy negative-gameTick overwrite which evicted valid simulation entries whenever UI called
+    // GetStatValue(thing, true, -1) (or any shorter stale window). Simulation exclusively owns worker.temporaryStatCache;
+    // UI/non-sim main-thread reads use uiStatCaches; off-thread reads (Waylith pre-draw) bypass caching cleanly.
     [HarmonyPatch(typeof(StatWorker), nameof(StatWorker.GetValue), typeof(Thing), typeof(bool), typeof(int))]
     static class StatWorkerGetValuePatch
     {
-        private static readonly PawnCapacitiesHandler.CacheStatus CachedInInterface = (PawnCapacitiesHandler.CacheStatus)3;
+        private static readonly FieldInfo TempCacheField = AccessTools.Field(typeof(StatWorker), nameof(StatWorker.temporaryStatCache));
+        private static readonly MethodInfo GetCacheMethod = AccessTools.Method(typeof(StatWorkerGetValuePatch), nameof(GetTemporaryStatCache));
+        private static System.Runtime.CompilerServices.ConditionalWeakTable<StatWorker, Dictionary<Thing, StatCacheEntry>> uiStatCaches = new();
 
-        private static FieldInfo statusField = AccessTools.Field(typeof(PawnCapacitiesHandler.CacheElement),
-            nameof(PawnCapacitiesHandler.CacheElement.status));
+        public static void ClearUiCaches()
+        {
+            uiStatCaches = new System.Runtime.CompilerServices.ConditionalWeakTable<StatWorker, Dictionary<Thing, StatCacheEntry>>();
+        }
+
+        internal static void ClearUiCacheForWorker(StatWorker worker)
+        {
+            if (worker != null && uiStatCaches.TryGetValue(worker, out var dict))
+                dict.Clear();
+        }
+
+        internal static void ClearUiCacheForThing(StatWorker worker, Thing thing)
+        {
+            if (worker != null && thing != null && uiStatCaches.TryGetValue(worker, out var dict))
+                dict.Remove(thing);
+        }
+
+        internal static void RemoveUiCacheForWorker(StatWorker worker)
+        {
+            if (worker != null)
+                uiStatCaches.Remove(worker);
+        }
 
         static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> insts)
         {
-            var matcher = new CodeMatcher(insts);
+            int replaced = 0;
+            foreach (var ci in insts)
+            {
+                if (ci.opcode == OpCodes.Ldfld && ci.operand as FieldInfo == TempCacheField)
+                {
+                    yield return new CodeInstruction(OpCodes.Call, GetCacheMethod).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    replaced++;
+                }
+                else
+                {
+                    yield return ci;
+                }
+            }
 
-            // Modify cache update checking
-            matcher.MatchEndForward(
-                new CodeMatch(OpCodes.Callvirt, typeof(Dictionary<Thing, StatCacheEntry>).GetMethod("TryGetValue"))
-            ).Advance(1).Insert(
-                new CodeInstruction(OpCodes.Ldarg_0),
-                new CodeInstruction(OpCodes.Ldarg_1),
-                new CodeInstruction(OpCodes.Call,
-                    AccessTools.Method(typeof(StatWorkerGetValuePatch), nameof(HasValueInCache)))
-            );
-
-            matcher.MatchEndForward(
-                new CodeMatch(OpCodes.Ldfld, typeof(StatCacheEntry).GetField(nameof(StatCacheEntry.gameTick)))
-            ).Advance(1).Insert(
-                new CodeInstruction(OpCodes.Call,
-                    AccessTools.Method(typeof(Math), nameof(Math.Abs), new[] { typeof(int) }))
-            );
-
-            // Modify status setter
-            matcher.MatchEndForward(
-                new CodeMatch(OpCodes.Newobj)
-            ).Advance(1).Insert(
-                new CodeInstruction(OpCodes.Call,
-                    AccessTools.Method(typeof(StatWorkerGetValuePatch), nameof(NewCacheTicksCtor)))
-            );
-
-            // Modify status setter
-            matcher.MatchEndForward(
-                    new CodeMatch(OpCodes.Stfld, typeof(StatCacheEntry).GetField(nameof(StatCacheEntry.gameTick)))
-            ).Insert(
-                new CodeInstruction(OpCodes.Call,
-                    AccessTools.Method(typeof(StatWorkerGetValuePatch), nameof(NewCacheTicks)))
-            );
-
-            return matcher.Instructions();
+            if (replaced == 0)
+                Log.Error("[Multiplayer] Wall 1A: StatWorker.GetValue transpiler matched 0 temporaryStatCache loads!");
         }
 
-        private static bool HasValueInCache(bool hasValueInCache, StatWorker worker, Thing t)
+        private static Dictionary<Thing, StatCacheEntry> GetTemporaryStatCache(StatWorker worker)
         {
-            // 1.7 lab (FIXES row 34): "simulating" decided positively. !InInterface is also true during long events and
-            // the host's join-point reload, when screen code (e.g. Moody) still reads stats - those reads must stay
-            // interface-only, or the host's simulation cache fills where the arbiter's/joiner's does not.
-            var simulating = Multiplayer.Client == null || Multiplayer.Ticking || Multiplayer.ExecutingCmds;
-            return hasValueInCache && !(simulating && worker.temporaryStatCache[t].gameTick < 0);
-        }
+            var simCache = worker.temporaryStatCache;
+            if (simCache == null)
+                return null;
 
-        private static StatCacheEntry NewCacheTicksCtor(StatCacheEntry entry)
-        {
-            entry.gameTick = NewCacheTicks(entry.gameTick);
-            return entry;
-        }
+            var route = Util.EngineWallsCore.ResolveStatCacheRoute(
+                Multiplayer.Client != null,
+                UnityData.IsInMainThread,
+                Multiplayer.Ticking,
+                Multiplayer.ExecutingCmds,
+                SimGuards.SimulatingLongEvent);
 
-        private static int NewCacheTicks(int gameTick)
-        {
-            return Multiplayer.Client == null || Multiplayer.Ticking || Multiplayer.ExecutingCmds ? gameTick : -gameTick;
+            return route switch
+            {
+                Util.StatCacheRoute.Sim => simCache,
+                Util.StatCacheRoute.Ui => uiStatCaches.GetValue(worker, _ => new Dictionary<Thing, StatCacheEntry>()),
+                _ => null
+            };
         }
+    }
+
+    [HarmonyPatch(typeof(StatWorker), nameof(StatWorker.TryClearCache))]
+    static class StatWorkerTryClearCacheUiPatch
+    {
+        static void Postfix(StatWorker __instance) => StatWorkerGetValuePatch.ClearUiCacheForWorker(__instance);
+    }
+
+    [HarmonyPatch(typeof(StatWorker), nameof(StatWorker.ClearCacheForThing))]
+    static class StatWorkerClearCacheForThingUiPatch
+    {
+        static void Postfix(StatWorker __instance, Thing thing) => StatWorkerGetValuePatch.ClearUiCacheForThing(__instance, thing);
+    }
+
+    [HarmonyPatch(typeof(StatWorker), nameof(StatWorker.DeleteStatCache))]
+    static class StatWorkerDeleteStatCacheUiPatch
+    {
+        static void Postfix(StatWorker __instance) => StatWorkerGetValuePatch.RemoveUiCacheForWorker(__instance);
     }
 
     [HarmonyPatch(typeof(GameConditionManager.MapBrightnessTracker), nameof(GameConditionManager.MapBrightnessTracker.Tick))]
@@ -646,12 +679,20 @@ namespace Multiplayer.Client.Patches
             }
         }
 
-        static void Prefix() => Rand.PushState();
-
-        static void Postfix(UndercaveMapComponent __instance)
+        static void Prefix(ref bool __state)
         {
-            // Pop the RNG state from the prefix
-            Rand.PopState();
+            Rand.PushState();
+            __state = true;
+        }
+
+        static void Finalizer(UndercaveMapComponent __instance, bool __state, Exception __exception)
+        {
+            // Pop the RNG state from the prefix even on exception (Wall 3)
+            if (__state)
+                Rand.PopState();
+
+            if (__exception != null)
+                return;
 
             // Make sure the pit gate is collapsing
             if (__instance.pitGate is not { IsCollapsing: true })
@@ -666,22 +707,26 @@ namespace Multiplayer.Client.Patches
             // The RNG calls related to simulation will happen first, followed by the one determined by amount of
             // effecters - it would not be MP safe, but since it happens last it will be fine once we pop the state.
             Rand.PushState();
-
-            // If not looking at the map, trigger the collapse without shake/effecters (since it's not needed for current player).
-            // The call to play a sound is handled by RW itself, since it targets a specific map already.
-            if (Find.CurrentMap != __instance.map)
+            try
             {
-                // Progress the RNG state, matching the RandomInRange call in other two cases
-                Rand.RangeInclusive(0, 100);
-                __instance.TriggerCollapseFX(0, 0);
+                // If not looking at the map, trigger the collapse without shake/effecters (since it's not needed for current player).
+                // The call to play a sound is handled by RW itself, since it targets a specific map already.
+                if (Find.CurrentMap != __instance.map)
+                {
+                    // Progress the RNG state, matching the RandomInRange call in other two cases
+                    Rand.RangeInclusive(0, 100);
+                    __instance.TriggerCollapseFX(0, 0);
+                }
+                // Else, follow vanilla shake/effecter rules
+                else if (__instance.pitGate.CollapseStage == 1)
+                    __instance.TriggerCollapseFX(UndercaveMapComponent.StageOneShakeAmount, UndercaveMapComponent.StageOneNumCollapseEffects.RandomInRange);
+                else
+                    __instance.TriggerCollapseFX(UndercaveMapComponent.StageTwoShakeAmount, UndercaveMapComponent.StageTwoNumCollapseEffects.RandomInRange);
             }
-            // Else, follow vanilla shake/effecter rules
-            else if (__instance.pitGate.CollapseStage == 1)
-                __instance.TriggerCollapseFX(UndercaveMapComponent.StageOneShakeAmount, UndercaveMapComponent.StageOneNumCollapseEffects.RandomInRange);
-            else
-                __instance.TriggerCollapseFX(UndercaveMapComponent.StageTwoShakeAmount, UndercaveMapComponent.StageTwoNumCollapseEffects.RandomInRange);
-
-            Rand.PopState();
+            finally
+            {
+                Rand.PopState();
+            }
         }
     }
 

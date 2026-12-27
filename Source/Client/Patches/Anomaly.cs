@@ -33,8 +33,17 @@ namespace Multiplayer.Client.Patches
             return Multiplayer.Client != null ? CellRect.Empty : Find.CameraDriver.CurrentViewRect;
         }
 
-        static void Prefix() => Rand.PushState(Find.TickManager.TicksAbs);
-        static void Postfix() => Rand.PopState();
+        static void Prefix(ref bool __state)
+        {
+            Rand.PushState(Find.TickManager.TicksAbs);
+            __state = true;
+        }
+
+        static void Finalizer(bool __state)
+        {
+            if (__state)
+                Rand.PopState();
+        }
     }
 
     // FIXES row 105: UnnaturalCorpse.IsOutsideView (teleport and disappear gate, called from TickInterval and DoDisappear) and
