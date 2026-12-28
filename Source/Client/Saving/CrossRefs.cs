@@ -63,6 +63,7 @@ namespace Multiplayer.Client
         static void Postfix(PassingShipManager __instance)
         {
             if (Multiplayer.game == null) return;
+            if (!Util.EngineWallsCore.ShouldRegisterOnExposePostLoad(LoadGameMarker.loading, ScribeUtil.loading)) return;
 
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
                 foreach (var ship in __instance.passingShips)
@@ -119,6 +120,7 @@ namespace Multiplayer.Client
         static void Postfix(BillStack __instance)
         {
             if (Multiplayer.game == null) return;
+            if (!Util.EngineWallsCore.ShouldRegisterOnExposePostLoad(LoadGameMarker.loading, ScribeUtil.loading)) return;
 
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
                 foreach (var bill in __instance.bills)
@@ -280,6 +282,12 @@ namespace Multiplayer.Client
     {
         static bool Prefix(LoadedObjectDirectory __instance, ILoadReferenceable reffable)
         {
+            if (__instance is ImportedPawnCrossRefs overlay)
+            {
+                overlay.RegisterLocal(reffable);
+                return false;
+            }
+
             if (__instance is not SharedCrossRefs) return true;
             if (reffable == null) return false;
 
@@ -301,6 +309,14 @@ namespace Multiplayer.Client
     {
         static bool Prefix(LoadedObjectDirectory __instance)
         {
+            if (__instance is ImportedPawnCrossRefs overlay)
+            {
+                Scribe.loader.crossRefs.loadedObjectDirectory = ScribeUtil.defaultCrossRefs;
+                overlay.localOrder.Clear();
+                overlay.seenLocalObjects.Clear();
+                return true;
+            }
+
             if (__instance is not SharedCrossRefs) return true;
 
             Scribe.loader.crossRefs.loadedObjectDirectory = ScribeUtil.defaultCrossRefs;
@@ -314,9 +330,18 @@ namespace Multiplayer.Client
     [HarmonyPatch(nameof(ThingOwner.NotifyAdded))]
     public static class ThingOwnerAdd
     {
+        static bool IsClientOnlySettleUiContext =>
+            !Multiplayer.Ticking
+            && !Multiplayer.ExecutingCmds
+            && !Patches.SimGuards.SimulatingLongEvent
+            && !LoadGameMarker.loading
+            && !ScribeUtil.loading
+            && Find.WindowStack?.IsOpen<Factions.Page_ConfigureStartingPawns_Multifaction>() == true;
+
         static void Postfix(Thing item)
         {
-            if (Multiplayer.game == null) return;
+            if (Multiplayer.game == null || item == null) return;
+            if (IsClientOnlySettleUiContext) return;
 
             if (item.def.HasThingIDNumber && item.thingIDNumber >= 0)
             {
@@ -332,7 +357,14 @@ namespace Multiplayer.Client
     {
         static void Postfix(Thing item)
         {
-            if (Multiplayer.game == null) return;
+            if (Multiplayer.game == null || item == null) return;
+            if (!Multiplayer.Ticking
+                && !Multiplayer.ExecutingCmds
+                && !Patches.SimGuards.SimulatingLongEvent
+                && !LoadGameMarker.loading
+                && !ScribeUtil.loading
+                && Find.WindowStack?.IsOpen<Factions.Page_ConfigureStartingPawns_Multifaction>() == true)
+                return;
 
             ScribeUtil.sharedCrossRefs.Unregister(item);
             Multiplayer.ThingsById.Unregister(item);
@@ -346,6 +378,7 @@ namespace Multiplayer.Client
         static void Postfix(ThingOwner __instance)
         {
             if (Multiplayer.Client == null || Scribe.mode != LoadSaveMode.PostLoadInit) return;
+            if (!Util.EngineWallsCore.ShouldRegisterOnExposePostLoad(LoadGameMarker.loading, ScribeUtil.loading)) return;
 
             // Should we allow other subclasses of ThingOwner beside ThingOwner<>?
             // I'm unable to find any mod that extends this class, so I can't say for certain how it would affect other mods.
@@ -392,6 +425,7 @@ namespace Multiplayer.Client
         static void Postfix(TransportShipManager __instance)
         {
             if (Multiplayer.game == null) return;
+            if (!Util.EngineWallsCore.ShouldRegisterOnExposePostLoad(LoadGameMarker.loading, ScribeUtil.loading)) return;
 
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
                 foreach (var ship in __instance.ships)

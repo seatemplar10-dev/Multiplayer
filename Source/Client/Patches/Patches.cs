@@ -197,12 +197,26 @@ namespace Multiplayer.Client
     {
         public static bool? shouldQueue;
 
-        static bool Prefix(KeyBindingDef __instance) => !(__instance == KeyBindingDefOf.QueueOrder && shouldQueue.HasValue);
+        private static bool ForceQueueFalse =>
+            Util.EngineWallsCore.ShouldForceQueueOrderDownFalse(
+                Multiplayer.Client != null,
+                shouldQueue.HasValue,
+                Multiplayer.Ticking,
+                Multiplayer.ExecutingCmds,
+                SimGuards.SimulatingLongEvent);
+
+        static bool Prefix(KeyBindingDef __instance) =>
+            !(__instance == KeyBindingDefOf.QueueOrder && (shouldQueue.HasValue || ForceQueueFalse));
 
         static void Postfix(KeyBindingDef __instance, ref bool __result)
         {
-            if (__instance == KeyBindingDefOf.QueueOrder && shouldQueue.HasValue)
-                __result = shouldQueue.Value;
+            if (__instance == KeyBindingDefOf.QueueOrder)
+            {
+                if (shouldQueue.HasValue)
+                    __result = shouldQueue.Value;
+                else if (ForceQueueFalse)
+                    __result = false;
+            }
         }
     }
 

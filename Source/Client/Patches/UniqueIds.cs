@@ -30,7 +30,7 @@ namespace Multiplayer.Client.Patches
                     LoadGameMarker.IsLoadingThread,
                     Multiplayer.Ticking || Multiplayer.ExecutingCmds || SimGuards.SimulatingLongEvent,
                     LongEventEnd.runningMarkedQueue || LongEventEnd.runningLoadGameQueue,
-                    Scribe.mode != LoadSaveMode.Inactive || ScribeUtil.loading);
+                    LoadGameMarker.loading || ScribeUtil.loading);
 
         public static bool UseLocalIdsFor(bool overrideOn, bool inInterface, bool entry, bool mainThread, bool isLoadGameThread = false) =>
             global::Multiplayer.Client.Util.LocalIdRule.UseLocal(overrideOn, inInterface, entry, mainThread, !LabOff.Row(514), isLoadGameThread);
@@ -158,22 +158,122 @@ namespace Multiplayer.Client.Patches
     [HarmonyPatch(typeof(CrossRefHandler), nameof(CrossRefHandler.Clear))]
     static class CrossRefHandler_Clear_Patch
     {
+        private static bool ReassignObjectId(object obj, bool forceAllIds)
+        {
+            if (obj is Thing t)
+            {
+                if (t.def != null && t.def.HasThingIDNumber && (forceAllIds || t.thingIDNumber < 0))
+                {
+                    t.thingIDNumber = Find.UniqueIDsManager.GetNextThingID();
+                    return true;
+                }
+                return false;
+            }
+
+            if (obj is Gene g && (forceAllIds || g.loadID < 0))
+            {
+                g.loadID = Find.UniqueIDsManager.GetNextGeneID();
+                return true;
+            }
+
+            if (obj is Hediff h && (forceAllIds || h.loadID < 0))
+            {
+                h.loadID = Find.UniqueIDsManager.GetNextHediffID();
+                return true;
+            }
+
+            if (obj is Ability a && (forceAllIds || a.Id < 0))
+            {
+                a.Id = Find.UniqueIDsManager.GetNextAbilityID();
+                return true;
+            }
+
+            if (obj is Bill b && (forceAllIds || b.loadID < 0))
+            {
+                b.loadID = Find.UniqueIDsManager.GetNextBillID();
+                return true;
+            }
+
+            if (obj is Verse.AI.Job j && (forceAllIds || j.loadID < 0))
+            {
+                j.loadID = Find.UniqueIDsManager.GetNextJobID();
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void RefreshVerbTrackerLoadIds(CrossRefHandler handler)
+        {
+            var list = handler?.crossReferencingExposables;
+            if (list == null) return;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] is not VerbTracker vt || vt.verbs == null || vt.directOwner == null)
+                    continue;
+
+                var verbProps = vt.directOwner.VerbProperties;
+                int propCursor = 0;
+                for (int j = 0; j < vt.verbs.Count; j++)
+                {
+                    var verb = vt.verbs[j];
+                    if (verb == null) continue;
+
+                    if (verb.tool != null || verb.maneuver != null)
+                    {
+                        verb.loadID = Verb.CalculateUniqueLoadID(vt.directOwner, verb.tool, verb.maneuver);
+                    }
+                    else if (verbProps != null && verbProps.Count > 0)
+                    {
+                        int idx = -1;
+                        if (propCursor < verbProps.Count && ReferenceEquals(verb.verbProps, verbProps[propCursor]))
+                        {
+                            idx = propCursor++;
+                        }
+                        else
+                        {
+                            idx = verbProps.IndexOf(verb.verbProps);
+                            if (idx >= 0) propCursor = idx + 1;
+                        }
+
+                        if (idx >= 0)
+                            verb.loadID = Verb.CalculateUniqueLoadID(vt.directOwner, idx);
+                    }
+                }
+            }
+        }
+
         static void Prefix(CrossRefHandler __instance, bool errorIfNotEmpty)
         {
             // If called from CrossRefHandler.ResolveAllCrossReferences and exposing during playtime, fix object ids
-            if (errorIfNotEmpty && ScribeUtil.loading)
+            if (!errorIfNotEmpty || !ScribeUtil.loading)
+                return;
+
+            bool anyReassigned = false;
+
+            if (__instance.loadedObjectDirectory is ImportedPawnCrossRefs overlay)
+            {
+                for (int i = 0; i < overlay.localOrder.Count; i++)
+                {
+                    if (ReassignObjectId(overlay.localOrder[i], forceAllIds: true))
+                        anyReassigned = true;
+                }
+            }
+            else if (ScribeUtil.sharedCrossRefs != null)
             {
                 foreach (var key in ScribeUtil.sharedCrossRefs.tempKeys)
                 {
-                    var obj = ScribeUtil.sharedCrossRefs.allObjectsByLoadID[key];
-                    if (obj is Thing { thingIDNumber: < 0 } t)
-                        t.thingIDNumber = Find.UniqueIDsManager.GetNextThingID();
-                    else if (obj is Gene { loadID: < 0 } g)
-                        g.loadID = Find.UniqueIDsManager.GetNextGeneID();
-                    else if (obj is Hediff { loadID: < 0 } h)
-                        h.loadID = Find.UniqueIDsManager.GetNextHediffID();
+                    if (ScribeUtil.sharedCrossRefs.allObjectsByLoadID.TryGetValue(key, out var obj)
+                        && ReassignObjectId(obj, forceAllIds: false))
+                    {
+                        anyReassigned = true;
+                    }
                 }
             }
+
+            if (anyReassigned)
+                RefreshVerbTrackerLoadIds(__instance);
         }
     }
 

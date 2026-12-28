@@ -1338,7 +1338,7 @@ namespace Multiplayer.Client
                 (ByteReader data) =>
                 {
                     var parent = ReadSync<ISlotGroupParent>(data);
-                    return parent.GetSlotGroup();
+                    return parent?.GetSlotGroup();
                 }
             },
             {

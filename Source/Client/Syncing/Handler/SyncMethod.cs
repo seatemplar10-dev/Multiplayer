@@ -162,13 +162,23 @@ namespace Multiplayer.Client
 
             var args = new object[argTypes.Length];
 
-            for (int i = 0; i < argTypes.Length; i++)
-                if (argTransformers[i] == null)
-                    args[i] = SyncSerialization.ReadSyncObject(data, argTypes[i]);
+            bool prevImportingPawn = ScribeUtil.importingFreshPawn;
+            if (method == Factions.FactionCreator.SendPawnMethod)
+                ScribeUtil.importingFreshPawn = true;
+            try
+            {
+                for (int i = 0; i < argTypes.Length; i++)
+                    if (argTransformers[i] == null)
+                        args[i] = SyncSerialization.ReadSyncObject(data, argTypes[i]);
 
-            for (int i = 0; i < argTypes.Length; i++)
-                if (argTransformers[i] is { } trans)
-                    args[i] = trans.reader.DynamicInvoke(SyncSerialization.ReadSyncObject(data, trans.networkType));
+                for (int i = 0; i < argTypes.Length; i++)
+                    if (argTransformers[i] is { } trans)
+                        args[i] = trans.reader.DynamicInvoke(SyncSerialization.ReadSyncObject(data, trans.networkType));
+            }
+            finally
+            {
+                ScribeUtil.importingFreshPawn = prevImportingPawn;
+            }
 
             if (cancelIfAnyArgNull && args.Any(a => a == null))
                 return;

@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Multiplayer.Client.AsyncTime;
@@ -154,9 +156,190 @@ namespace Multiplayer.Client
             foreach (FactionWorldData data in worldComp.factionData.Values)
                 data.ReassignIds();
 
+            // Heal any duplicate/negative Thing IDs (e.g. SP preset mods like PawnEditor colliding with MapGen Mineable rocks)
+            // right before SaveAndReload() writes compressed maps and rebuilds ThingsById / sharedCrossRefs.
+            DeduplicateThingIdsForHost();
+
             foreach (Map map in Find.Maps)
             {
                 MapSetup.SetupMap(map, true);
+            }
+        }
+
+        private sealed class HostThingRefComparer : IEqualityComparer<object>
+        {
+            public static readonly HostThingRefComparer Instance = new();
+            public new bool Equals(object x, object y) => ReferenceEquals(x, y);
+            public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
+        }
+
+        private static void DeduplicateThingIdsForHost()
+        {
+            if (Find.UniqueIDsManager == null) return;
+
+            var seen = new HashSet<object>(HostThingRefComparer.Instance);
+            var things = new List<Thing>();
+            var entries = new List<EngineWallsCore.ThingIdEntry>();
+
+            void CollectThing(Thing t)
+            {
+                if (t == null || !seen.Add(t)) return;
+
+                if (t.def != null && t.def.HasThingIDNumber)
+                {
+                    int tier = t is Pawn ? 0
+                        : (t is Mineable || t is Plant || t is Filth) ? 2
+                        : 1;
+                    entries.Add(new EngineWallsCore.ThingIdEntry(things.Count, t.thingIDNumber, tier));
+                    things.Add(t);
+                }
+
+                if (t is IThingHolder holder)
+                    CollectHolder(holder);
+            }
+
+            void CollectHolder(IThingHolder holder)
+            {
+                if (holder == null) return;
+                if (holder is not Thing && !seen.Add(holder)) return;
+
+                var direct = holder.GetDirectlyHeldThings();
+                if (direct != null)
+                {
+                    for (int i = 0; i < direct.Count; i++)
+                        CollectThing(direct[i]);
+                }
+
+                var children = new List<IThingHolder>();
+                holder.GetChildHolders(children);
+                for (int i = 0; i < children.Count; i++)
+                    CollectHolder(children[i]);
+            }
+
+            // Collect player colonists and world pawns first so pawns keep stable priority within Tier 0
+            if (Find.Maps != null)
+            {
+                for (int m = 0; m < Find.Maps.Count; m++)
+                {
+                    var pawns = Find.Maps[m]?.mapPawns?.AllPawns;
+                    if (pawns != null)
+                        for (int i = 0; i < pawns.Count; i++)
+                            if (pawns[i]?.Faction?.IsPlayer == true)
+                                CollectThing(pawns[i]);
+                }
+            }
+
+            if (Find.WorldPawns?.AllPawnsAliveOrDead is { } worldPawns)
+            {
+                for (int i = 0; i < worldPawns.Count; i++)
+                    CollectThing(worldPawns[i]);
+            }
+
+            if (Find.Maps != null)
+            {
+                for (int m = 0; m < Find.Maps.Count; m++)
+                {
+                    var map = Find.Maps[m];
+                    var allThings = map?.listerThings?.AllThings;
+                    if (allThings != null)
+                        for (int i = 0; i < allThings.Count; i++)
+                            CollectThing(allThings[i]);
+
+                    var ships = map?.passingShipManager?.passingShips;
+                    if (ships != null)
+                        for (int i = 0; i < ships.Count; i++)
+                            if (ships[i] is IThingHolder shipHolder)
+                                CollectHolder(shipHolder);
+
+                    var comps = map?.components;
+                    if (comps != null)
+                        for (int i = 0; i < comps.Count; i++)
+                            if (comps[i] is IThingHolder compHolder)
+                                CollectHolder(compHolder);
+                }
+            }
+
+            if (Find.WorldObjects?.AllWorldObjects is { } worldObjects)
+            {
+                for (int i = 0; i < worldObjects.Count; i++)
+                    if (worldObjects[i] is IThingHolder holder)
+                        CollectHolder(holder);
+            }
+
+            int nextId = Find.UniqueIDsManager.nextThingID;
+            var plan = EngineWallsCore.PlanHostThingIdDeduplication(entries, ref nextId);
+            if (nextId > Find.UniqueIDsManager.nextThingID)
+                Find.UniqueIDsManager.nextThingID = nextId;
+
+            if (plan.Count == 0)
+                return;
+
+            int logged = 0;
+            for (int i = 0; i < plan.Count; i++)
+            {
+                var step = plan[i];
+                var t = things[step.OriginalIndex];
+                t.thingIDNumber = step.NewId;
+                RefreshThingVerbLoadIds(t);
+                if (logged < 10)
+                {
+                    Log.Warning($"[Multiplayer] DeduplicateThingIdsForHost: reassigned {t.GetType().Name} ({t.def?.defName ?? "null"}) ID {step.OldId} -> {step.NewId}");
+                    logged++;
+                }
+            }
+
+            Log.Warning($"[Multiplayer] DeduplicateThingIdsForHost: healed {plan.Count} duplicate/negative Thing ID(s) across {things.Count} Things before Host SaveAndReload (nextThingID={Find.UniqueIDsManager.nextThingID}).");
+        }
+
+        internal static void RefreshVerbTracker(VerbTracker vt)
+        {
+            if (vt?.verbs == null || vt.directOwner == null) return;
+            var verbProps = vt.directOwner.VerbProperties;
+            int propCursor = 0;
+            for (int j = 0; j < vt.verbs.Count; j++)
+            {
+                var verb = vt.verbs[j];
+                if (verb == null) continue;
+                if (verb.tool != null || verb.maneuver != null)
+                {
+                    verb.loadID = Verb.CalculateUniqueLoadID(vt.directOwner, verb.tool, verb.maneuver);
+                }
+                else if (verbProps != null && verbProps.Count > 0)
+                {
+                    int idx = (propCursor < verbProps.Count && ReferenceEquals(verb.verbProps, verbProps[propCursor]))
+                        ? propCursor++
+                        : verbProps.IndexOf(verb.verbProps);
+                    if (idx >= 0)
+                    {
+                        propCursor = idx + 1;
+                        verb.loadID = Verb.CalculateUniqueLoadID(vt.directOwner, idx);
+                    }
+                }
+            }
+        }
+
+        internal static void RefreshThingVerbLoadIds(Thing t)
+        {
+            if (t == null) return;
+            if (t is Pawn pawn)
+            {
+                RefreshVerbTracker(pawn.verbTracker);
+                RefreshVerbTracker(pawn.meleeVerbs?.terrainVerbs?.VerbTracker);
+                if (pawn.abilities?.abilities is { } abilities)
+                    for (int i = 0; i < abilities.Count; i++)
+                        RefreshVerbTracker(abilities[i]?.verbTracker);
+                if (pawn.health?.hediffSet?.hediffs is { } hediffs)
+                    for (int i = 0; i < hediffs.Count; i++)
+                        if (hediffs[i] is HediffWithComps hwc && hwc.comps != null)
+                            for (int c = 0; c < hwc.comps.Count; c++)
+                                if (hwc.comps[c] is IVerbOwner vo)
+                                    RefreshVerbTracker(vo.VerbTracker);
+            }
+            if (t is ThingWithComps twc && twc.AllComps != null)
+            {
+                for (int i = 0; i < twc.AllComps.Count; i++)
+                    if (twc.AllComps[i] is IVerbOwner vo)
+                        RefreshVerbTracker(vo.VerbTracker);
             }
         }
 

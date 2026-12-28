@@ -180,4 +180,66 @@ public class EngineWallsTest
         joiner["ModA.Loader::OnFinished#0"].Should().Be(host["ModA.Loader::OnFinished#0"]);
         joiner["ModB.Loader::OnFinished#0"].Should().Be(host["ModB.Loader::OnFinished#0"]);
     }
+
+    [Test]
+    public void ExposePostLoadGuard_OnlyAllowsLoadGameOrScribeUtil()
+    {
+        EngineWallsCore.ShouldRegisterOnExposePostLoad(isLoadGame: true, isScribeUtilLoading: false).Should().BeTrue();
+        EngineWallsCore.ShouldRegisterOnExposePostLoad(isLoadGame: false, isScribeUtilLoading: true).Should().BeTrue();
+        EngineWallsCore.ShouldRegisterOnExposePostLoad(isLoadGame: true, isScribeUtilLoading: true).Should().BeTrue();
+        // Client-local mod Scribe.loader.InitLoading (e.g. PawnEditor preset on Settle screen): MUST be false
+        EngineWallsCore.ShouldRegisterOnExposePostLoad(isLoadGame: false, isScribeUtilLoading: false).Should().BeFalse();
+    }
+
+    [Test]
+    public void KeyIsDownPatch_ForcesQueueOrderFalseDuringTicksAndSimLongEvents()
+    {
+        EngineWallsCore.ShouldForceQueueOrderDownFalse(inMp: true, hasShouldQueue: false, ticking: true, executingCmds: false, simulatingLongEvent: false).Should().BeTrue();
+        EngineWallsCore.ShouldForceQueueOrderDownFalse(inMp: true, hasShouldQueue: false, ticking: false, executingCmds: true, simulatingLongEvent: false).Should().BeTrue();
+        EngineWallsCore.ShouldForceQueueOrderDownFalse(inMp: true, hasShouldQueue: false, ticking: false, executingCmds: false, simulatingLongEvent: true).Should().BeTrue();
+        // When a command sets shouldQueue explicitly, defer to shouldQueue
+        EngineWallsCore.ShouldForceQueueOrderDownFalse(inMp: true, hasShouldQueue: true, ticking: true, executingCmds: true, simulatingLongEvent: false).Should().BeFalse();
+        // UI clicks outside ticking/executingCmds/simLongEvent still read physical Shift normally
+        EngineWallsCore.ShouldForceQueueOrderDownFalse(inMp: true, hasShouldQueue: false, ticking: false, executingCmds: false, simulatingLongEvent: false).Should().BeFalse();
+        // Singleplayer untouched
+        EngineWallsCore.ShouldForceQueueOrderDownFalse(inMp: false, hasShouldQueue: false, ticking: true, executingCmds: true, simulatingLongEvent: true).Should().BeFalse();
+    }
+
+    [Test]
+    public void HostThingIdDeduplication_KeepsPawnsAndReassignsCollidingRocks()
+    {
+        // Simulates Sea's Map #74 exact failure: Mineable rock (tier 2) and Pawn (tier 0) both hold ID 8210,
+        // Bedroll minified item (tier 1) and Mineable (tier 2) both hold ID 8204, plus a negative local ID -5,
+        // while nextThingId lagged behind maxSeen (1000 < 8210).
+        var entries = new[]
+        {
+            new EngineWallsCore.ThingIdEntry(originalIndex: 0, currentId: 8210, priorityTier: 2), // Mineable rock
+            new EngineWallsCore.ThingIdEntry(originalIndex: 1, currentId: 8204, priorityTier: 2), // Mineable rock
+            new EngineWallsCore.ThingIdEntry(originalIndex: 2, currentId: 8210, priorityTier: 0), // Pawn (Sea)
+            new EngineWallsCore.ThingIdEntry(originalIndex: 3, currentId: 8204, priorityTier: 1), // MinifiedThing (Bedroll)
+            new EngineWallsCore.ThingIdEntry(originalIndex: 4, currentId: -5,   priorityTier: 1), // Negative ID item
+            new EngineWallsCore.ThingIdEntry(originalIndex: 5, currentId: 500,  priorityTier: 2), // Non-colliding rock
+        };
+
+        int nextId = 1000;
+        var plan = EngineWallsCore.PlanHostThingIdDeduplication(entries, ref nextId);
+
+        // Pawn (2) and Bedroll (3) keep 8210 and 8204; both colliding rocks (0, 1) and negative item (4) get fresh IDs >= 8211
+        plan.Should().HaveCount(3);
+        plan.Select(p => p.OriginalIndex).Should().BeEquivalentTo(new[] { 0, 1, 4 });
+        plan.Select(p => p.NewId).Should().OnlyHaveUniqueItems();
+        plan.All(p => p.NewId >= 8211).Should().BeTrue();
+        nextId.Should().Be(8214);
+
+        // Clean input with no duplicates produces zero reassignments and still bumps nextThingId above maxSeen
+        var clean = new[]
+        {
+            new EngineWallsCore.ThingIdEntry(0, 10, 0),
+            new EngineWallsCore.ThingIdEntry(1, 20, 1),
+            new EngineWallsCore.ThingIdEntry(2, 30, 2),
+        };
+        int cleanNext = 25;
+        EngineWallsCore.PlanHostThingIdDeduplication(clean, ref cleanNext).Should().BeEmpty();
+        cleanNext.Should().Be(31);
+    }
 }

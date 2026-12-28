@@ -19,6 +19,7 @@ namespace Multiplayer.Client
         public static LoadedObjectDirectory defaultCrossRefs;
 
         public static bool loading;
+        internal static bool importingFreshPawn;
 
         //dbg
         public static bool removeMapRefs;
@@ -151,6 +152,13 @@ namespace Multiplayer.Client
             }
 
             defaultCrossRefs ??= Scribe.loader.crossRefs.loadedObjectDirectory;
+
+            if (importingFreshPawn)
+            {
+                Scribe.loader.crossRefs.loadedObjectDirectory = ImportedPawnCrossRefs.CreateWithWorldMetadata();
+                return;
+            }
+
             Scribe.loader.crossRefs.loadedObjectDirectory = sharedCrossRefs;
 
             if (removeMapRefs)
@@ -197,7 +205,7 @@ namespace Multiplayer.Client
 
                 beforeFinish?.Invoke(element);
 
-                if (removeMapRefs)
+                if (removeMapRefs && !importingFreshPawn && removedMapRefs != null)
                 {
                     sharedCrossRefs.Reregister(removedMapRefs);
                     removedMapRefs = null;
@@ -209,6 +217,12 @@ namespace Multiplayer.Client
             finally
             {
                 readingExposable--;
+                if (!finished)
+                {
+                    if (Scribe.loader?.crossRefs?.loadedObjectDirectory is ImportedPawnCrossRefs)
+                        Scribe.loader.crossRefs.loadedObjectDirectory = defaultCrossRefs;
+                    loading = false;
+                }
                 if (!finished && deferredWhenFinished.Count > mark)
                 {
                     // only this (possibly nested) read's own actions: they would run against a half-loaded object

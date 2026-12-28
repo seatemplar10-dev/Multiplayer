@@ -162,4 +162,105 @@ public static class EngineWallsCore
     {
         return inMp && mainThread && currentEventIsNull && !prevRunningMarkedQueue && !alreadyPushedRand && matchesArmedLoadEvent;
     }
+
+    // Only register cross-refs from PostLoadInit ExposeData patches during full game load or MP ScribeUtil.ReadExposable,
+    // never during client-local mod XML preset loads (e.g. PawnEditor / CharacterEditor on Settle screen).
+    public static bool ShouldRegisterOnExposePostLoad(bool isLoadGame, bool isScribeUtilLoading) =>
+        isLoadGame || isScribeUtilLoading;
+
+    // Prevent tick-time / non-QueueOrder command / sim-long-event TryTakeOrderedJob callers (CE, SimpleSidearms, HuntForMe)
+    // from reading the local player's physical Shift key (KeyBindingDefOf.QueueOrder) when no synced command sets shouldQueue.
+    public static bool ShouldForceQueueOrderDownFalse(
+        bool inMp,
+        bool hasShouldQueue,
+        bool ticking,
+        bool executingCmds,
+        bool simulatingLongEvent) =>
+        inMp && !hasShouldQueue && (ticking || executingCmds || simulatingLongEvent);
+
+    // Priority tier for Host SP-to-MP Thing ID deduplication:
+    //   0 = Pawn (highest priority: keep pawn IDs intact so cross-refs/relations never shift)
+    //   1 = Normal Things (items, buildings, weapons, apparel, minified things)
+    //   2 = Low-priority scenery (Plant, Filth, Mineable rocks: yield IDs on collision)
+    public readonly struct ThingIdEntry
+    {
+        public readonly int OriginalIndex;
+        public readonly int CurrentId;
+        public readonly int PriorityTier;
+
+        public ThingIdEntry(int originalIndex, int currentId, int priorityTier)
+        {
+            OriginalIndex = originalIndex;
+            CurrentId = currentId;
+            PriorityTier = priorityTier;
+        }
+    }
+
+    public readonly struct ThingIdReassignment
+    {
+        public readonly int OriginalIndex;
+        public readonly int OldId;
+        public readonly int NewId;
+
+        public ThingIdReassignment(int originalIndex, int oldId, int newId)
+        {
+            OriginalIndex = originalIndex;
+            OldId = oldId;
+            NewId = newId;
+        }
+    }
+
+    // Pure deterministic plan for HostUtil.SetupGameFromSingleplayer Thing ID deduplication.
+    // Guarantees unique non-negative IDs, preserves higher-priority owners, and bumps nextThingId above max seen ID.
+    public static System.Collections.Generic.List<ThingIdReassignment> PlanHostThingIdDeduplication(
+        System.Collections.Generic.IReadOnlyList<ThingIdEntry> entries,
+        ref int nextThingId)
+    {
+        var reassignments = new System.Collections.Generic.List<ThingIdReassignment>();
+        if (entries == null || entries.Count == 0)
+            return reassignments;
+
+        int maxSeen = -1;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].CurrentId > maxSeen)
+                maxSeen = entries[i].CurrentId;
+        }
+
+        if (maxSeen >= 0 && nextThingId <= maxSeen)
+            nextThingId = maxSeen + 1;
+        if (nextThingId < 0)
+            nextThingId = 0;
+
+        // Stable bucket order by priority tier (0 -> 1 -> 2), preserving original order within each tier.
+        var ordered = new System.Collections.Generic.List<ThingIdEntry>(entries.Count);
+        for (int tier = 0; tier <= 2; tier++)
+        {
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (entries[i].PriorityTier == tier)
+                    ordered.Add(entries[i]);
+            }
+        }
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].PriorityTier < 0 || entries[i].PriorityTier > 2)
+                ordered.Add(entries[i]);
+        }
+
+        var usedIds = new System.Collections.Generic.HashSet<int>();
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var e = ordered[i];
+            if (e.CurrentId < 0 || !usedIds.Add(e.CurrentId))
+            {
+                while (!usedIds.Add(nextThingId))
+                    nextThingId++;
+                int assigned = nextThingId++;
+                reassignments.Add(new ThingIdReassignment(e.OriginalIndex, e.CurrentId, assigned));
+            }
+        }
+
+        return reassignments;
+    }
 }

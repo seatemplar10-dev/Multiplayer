@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
 using JetBrains.Annotations;
 using Multiplayer.API;
 using Multiplayer.Client.Util;
@@ -15,6 +18,8 @@ namespace Multiplayer.Client.Factions;
 
 public static class FactionCreator
 {
+    internal static readonly MethodInfo SendPawnMethod = AccessTools.Method(typeof(FactionCreator), nameof(SendPawn));
+
     private static Dictionary<int, List<Pawn>> pawnStore = new();
     public static bool generatingMap;
     public static bool generatingIdeo; // FIXES row 192: IdeoFoundation.RandomizeIcon is skipped while set (see NewFactionWithIdeo)
@@ -29,7 +34,111 @@ public static class FactionCreator
     [SyncMethod(exposeParameters = new[] { 1 })]
     public static void SendPawn(int playerId, Pawn p)
     {
+        EnsureFreshImportedPawnIds(p);
         pawnStore.GetOrAddNew(playerId).Add(p);
+    }
+
+    // Belt-and-suspenders check after ImportedPawnCrossRefs + CrossRefHandler_Clear_Patch:
+    // if any custom mod container held a nested Thing/Hediff/Gene/Ability that was not registered in LoadedObjectDirectory,
+    // ensure it has a non-negative, non-colliding synced ID before the pawn enters pawnStore.
+    private static void EnsureFreshImportedPawnIds(Pawn p)
+    {
+        if (p == null || Find.UniqueIDsManager == null) return;
+
+        var pawnStoreIds = new HashSet<int>();
+        foreach (var list in pawnStore.Values)
+            for (int i = 0; i < list.Count; i++)
+                if (list[i] != null && !ReferenceEquals(list[i], p))
+                    pawnStoreIds.Add(list[i].thingIDNumber);
+
+        var visited = new HashSet<object>(RefComparer.Instance);
+        var holders = new List<IThingHolder>();
+
+        void CheckThing(Thing t, bool isHeldChild)
+        {
+            if (t == null || !visited.Add(t)) return;
+
+            if (t.def != null && t.def.HasThingIDNumber)
+            {
+                var thingsById = Multiplayer.game?.thingsById;
+                bool collides = (thingsById != null
+                    && thingsById.TryGetValue(t.thingIDNumber, out var existing)
+                    && existing != null
+                    && !ReferenceEquals(existing, t))
+                    || !pawnStoreIds.Add(t.thingIDNumber);
+                if (t.thingIDNumber < 0 || collides)
+                {
+                    t.thingIDNumber = Find.UniqueIDsManager.GetNextThingID();
+                    pawnStoreIds.Add(t.thingIDNumber);
+                    HostUtil.RefreshThingVerbLoadIds(t);
+                    if (isHeldChild && Multiplayer.game != null)
+                    {
+                        ScribeUtil.sharedCrossRefs?.RegisterLoaded(t);
+                        Multiplayer.game.thingsById?.Register(t);
+                    }
+                }
+            }
+
+            if (t is IThingHolder holder)
+            {
+                var direct = holder.GetDirectlyHeldThings();
+                if (direct != null)
+                {
+                    for (int i = 0; i < direct.Count; i++)
+                        CheckThing(direct[i], isHeldChild: true);
+                }
+
+                holders.Clear();
+                holder.GetChildHolders(holders);
+                // Copy because recursion reuses holders list
+                if (holders.Count > 0)
+                {
+                    var childCopy = holders.ToArray();
+                    for (int i = 0; i < childCopy.Length; i++)
+                        WalkHolder(childCopy[i]);
+                }
+            }
+        }
+
+        void WalkHolder(IThingHolder h)
+        {
+            if (h == null || !visited.Add(h)) return;
+            var direct = h.GetDirectlyHeldThings();
+            if (direct != null)
+            {
+                for (int i = 0; i < direct.Count; i++)
+                    CheckThing(direct[i], isHeldChild: true);
+            }
+
+            var nested = new List<IThingHolder>();
+            h.GetChildHolders(nested);
+            for (int i = 0; i < nested.Count; i++)
+                WalkHolder(nested[i]);
+        }
+
+        CheckThing(p, isHeldChild: false);
+
+        if (p.health?.hediffSet?.hediffs is { } hediffs)
+            for (int i = 0; i < hediffs.Count; i++)
+                if (hediffs[i] != null && hediffs[i].loadID < 0)
+                    hediffs[i].loadID = Find.UniqueIDsManager.GetNextHediffID();
+
+        if (p.genes?.GenesListForReading is { } genes)
+            for (int i = 0; i < genes.Count; i++)
+                if (genes[i] != null && genes[i].loadID < 0)
+                    genes[i].loadID = Find.UniqueIDsManager.GetNextGeneID();
+
+        if (p.abilities?.abilities is { } abilities)
+            for (int i = 0; i < abilities.Count; i++)
+                if (abilities[i] != null && abilities[i].Id < 0)
+                    abilities[i].Id = Find.UniqueIDsManager.GetNextAbilityID();
+    }
+
+    private sealed class RefComparer : IEqualityComparer<object>
+    {
+        public static readonly RefComparer Instance = new();
+        public new bool Equals(object x, object y) => ReferenceEquals(x, y);
+        public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
     }
 
     [SyncMethod]
@@ -588,7 +697,20 @@ public static class FactionCreator
             at += b.Length;
         }
 
-        pawnStore.GetOrAddNew(playerId).Add((Pawn)ExposableSerialization.ReadExposable(typeof(Pawn), xml));
+        bool prevImportingPawn = ScribeUtil.importingFreshPawn;
+        ScribeUtil.importingFreshPawn = true;
+        Pawn receivedPawn;
+        try
+        {
+            receivedPawn = (Pawn)ExposableSerialization.ReadExposable(typeof(Pawn), xml);
+        }
+        finally
+        {
+            ScribeUtil.importingFreshPawn = prevImportingPawn;
+        }
+
+        EnsureFreshImportedPawnIds(receivedPawn);
+        pawnStore.GetOrAddNew(playerId).Add(receivedPawn);
     }
 }
 public record FactionCreationData : ISyncSimple
