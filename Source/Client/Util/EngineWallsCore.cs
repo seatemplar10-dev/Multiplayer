@@ -263,4 +263,18 @@ public static class EngineWallsCore
 
         return reassignments;
     }
+
+    // Waylith 1.7 minimized/occluded window LongEvent unblock policy:
+    // Headless/arbiter unblocks immediately (0 frames); windowed MP sessions or Mp* events unblock
+    // after `threshold` consecutive Update() frames with no OnGUI Repaint (minimized window skips OnGUI).
+    public static bool ShouldUnblockUndisplayedLongEvent(
+        bool isHeadless,
+        bool inMpOrMpEvent,
+        int waitingFrames,
+        int threshold = 8)
+    {
+        if (isHeadless) return true;
+        if (!inMpOrMpEvent) return false;
+        return waitingFrames >= threshold;
+    }
 }

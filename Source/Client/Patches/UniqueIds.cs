@@ -16,6 +16,7 @@ namespace Multiplayer.Client.Patches
         // Separate negative range for non-simulation/UI-isolated allocations (Engine Wall 1C)
         private static int nonSimLocalIds = global::Multiplayer.Client.Util.EngineWallsCore.NonSimLocalIdStart;
 
+        [System.ThreadStatic]
         public static bool useLocalIdsOverride;
 
         private static global::Multiplayer.Client.Util.LocalIdBucket CurrentBucket =>

@@ -210,6 +210,7 @@ namespace Multiplayer.Client.Persistent
                 if (!routePlannerWaypoint.HasValue)
                     return;
 
+                bool prevLocalIds = UniqueIdsPatch.useLocalIdsOverride;
                 try
                 {
                     UniqueIdsPatch.useLocalIdsOverride = true;
@@ -225,7 +226,7 @@ namespace Multiplayer.Client.Persistent
                 finally
                 {
                     Rand.PopState();
-                    UniqueIdsPatch.useLocalIdsOverride = false;
+                    UniqueIdsPatch.useLocalIdsOverride = prevLocalIds;
                 }
             }
         }

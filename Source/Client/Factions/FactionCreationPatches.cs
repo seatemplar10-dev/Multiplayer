@@ -1,8 +1,29 @@
-﻿using HarmonyLib;
+﻿using System.Collections.Generic;
+using System.Linq;
+using HarmonyLib;
 using RimWorld;
 using Verse;
 
 namespace Multiplayer.Client.Factions;
+
+[HarmonyPatch(typeof(RitualUtility), nameof(RitualUtility.AllRolesForPawn))]
+static class RitualUtility_AllRolesForPawn_Patch
+{
+    static bool Prefix(Pawn p, ref IEnumerable<Precept_Role> __result)
+    {
+        // During Page_ConfigureStartingPawns_Multifaction (row 427 detached temp faction) or spectator mode,
+        // Faction.OfPlayer.ideos.PrimaryIdeo is null. Loading a PawnEditor preset that carries a resolved p.Ideo
+        // otherwise crashes vanilla AllRolesForPawn every OnGUI frame before DrawSkillSummaries & editor buttons.
+        if (Multiplayer.Client == null || p?.Ideo == null || Faction.OfPlayerSilentFail?.ideos?.PrimaryIdeo != null)
+            return true;
+
+        var roles = p.Ideo.RolesListForReading;
+        __result = roles == null
+            ? Enumerable.Empty<Precept_Role>()
+            : roles.Where(r => r?.def != null && !r.def.leaderRole);
+        return false;
+    }
+}
 
 [HarmonyPatch(typeof(Page_ConfigureStartingPawns), nameof(Page_ConfigureStartingPawns.DoWindowContents))]
 static class ConfigureStartingPawns_DoWindowContents_Patch

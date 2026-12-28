@@ -174,7 +174,7 @@ namespace Multiplayer.Client.Patches
             occByKey[key] = occ + 1;
 
             int seed = EngineWallsCore.ComputeLoadQueueActionSeed(declType, methodName, occ, worldSeed);
-            int depthBefore = Rand.stateStack.Count;
+            int depthBefore = OffThreadRand.CurrentStackDepth;
             string profileLabel = (action.Method?.DeclaringType?.ToString() ?? "<null>") + " -> " + (action.Method?.ToString() ?? "<null>");
 
             DeepProfiler.Start(profileLabel);
@@ -208,9 +208,9 @@ namespace Multiplayer.Client.Patches
                     {
                         if (pushedRand)
                         {
-                            if (Rand.stateStack.Count != depthBefore + 1)
+                            if (OffThreadRand.CurrentStackDepth != depthBefore + 1)
                                 RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.LoadGame.ExecuteWhenFinished:" + key, action.Target ?? (object)action.Method);
-                            if (Rand.stateStack.Count > depthBefore)
+                            if (OffThreadRand.CurrentStackDepth > depthBefore)
                                 Rand.PopState();
                         }
                     }

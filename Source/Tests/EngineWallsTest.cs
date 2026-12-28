@@ -242,4 +242,38 @@ public class EngineWallsTest
         EngineWallsCore.PlanHostThingIdDeduplication(clean, ref cleanNext).Should().BeEmpty();
         cleanNext.Should().Be(31);
     }
+
+    [Test]
+    public void MinimizedWindowLongEventUnblock_PolicyExact()
+    {
+        // Headless/arbiter unblocks immediately on frame 0/1
+        EngineWallsCore.ShouldUnblockUndisplayedLongEvent(isHeadless: true, inMpOrMpEvent: false, waitingFrames: 1).Should().BeTrue();
+        // Windowed singleplayer non-Mp event is never touched
+        EngineWallsCore.ShouldUnblockUndisplayedLongEvent(isHeadless: false, inMpOrMpEvent: false, waitingFrames: 100).Should().BeFalse();
+        // Windowed MP / Mp* event waits for visible OnGUI Repaint below threshold, then unblocks if minimized/occluded
+        EngineWallsCore.ShouldUnblockUndisplayedLongEvent(isHeadless: false, inMpOrMpEvent: true, waitingFrames: 1).Should().BeFalse();
+        EngineWallsCore.ShouldUnblockUndisplayedLongEvent(isHeadless: false, inMpOrMpEvent: true, waitingFrames: 7).Should().BeFalse();
+        EngineWallsCore.ShouldUnblockUndisplayedLongEvent(isHeadless: false, inMpOrMpEvent: true, waitingFrames: 8).Should().BeTrue();
+        EngineWallsCore.ShouldUnblockUndisplayedLongEvent(isHeadless: false, inMpOrMpEvent: true, waitingFrames: 50).Should().BeTrue();
+    }
+
+    [Test]
+    public void Wall4_EngineWallsAndLongEvents_UseOffThreadRandCurrentStackDepth()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "..", "..", ".."));
+        var engineWalls = File.ReadAllText(Path.Combine(repoRoot, "Source", "Client", "Patches", "EngineWalls.cs"));
+        var longEvents = File.ReadAllText(Path.Combine(repoRoot, "Source", "Client", "Patches", "LongEvents.cs"));
+        var offThreadRand = File.ReadAllText(Path.Combine(repoRoot, "Source", "Client", "Patches", "OffThreadRand.cs"));
+
+        offThreadRand.Should().Contain("public static int CurrentStackDepth =>");
+        offThreadRand.Should().Contain("!UnityData.IsInMainThread && stack is { Count: > 0 }");
+        engineWalls.Should().Contain("OffThreadRand.CurrentStackDepth");
+        engineWalls.Should().NotContain("Rand.stateStack.Count");
+        longEvents.Should().Contain("OffThreadRand.CurrentStackDepth");
+        longEvents.Should().NotContain("Rand.stateStack.Count");
+
+        var factionCreation = File.ReadAllText(Path.Combine(repoRoot, "Source", "Client", "Factions", "FactionCreationPatches.cs"));
+        factionCreation.Should().Contain("RitualUtility.AllRolesForPawn");
+        factionCreation.Should().Contain("Faction.OfPlayerSilentFail?.ideos?.PrimaryIdeo != null");
+    }
 }

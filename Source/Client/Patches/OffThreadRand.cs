@@ -22,6 +22,17 @@ namespace Multiplayer.Client.Patches
         [System.ThreadStatic] private static Stack<ulong> stack;
         [System.ThreadStatic] private static bool seeded;
 
+        /// <summary>
+        /// True when the current thread routes Verse.Rand operations to OffThreadRand's thread-local stack.
+        /// </summary>
+        public static bool IsOffThreadActive => Multiplayer.Client != null && !UnityData.IsInMainThread;
+
+        /// <summary>
+        /// Active Rand state stack depth for the current thread (OffThreadRand's thread-local stack
+        /// when off the main thread in MP; Verse.Rand.stateStack otherwise).
+        /// </summary>
+        public static int CurrentStackDepth => IsOffThreadActive ? (stack?.Count ?? 0) : Rand.stateStack.Count;
+
         private static bool Mine(bool runOriginal)
         {
             if (!runOriginal || Multiplayer.Client == null || UnityData.IsInMainThread) return false;
@@ -93,14 +104,18 @@ namespace Multiplayer.Client.Patches
         [HarmonyPrefix, HarmonyPriority(Priority.Last)]
         static bool PopState(bool __runOriginal)
         {
-            if (!Mine(__runOriginal)) return true;
-            // An unbalanced pop on a worker leaves its state as it is rather than throwing into drawing code
-            if (stack is { Count: > 0 })
+            if (!__runOriginal) return true;
+            // Drain this worker's own thread-local stack even if Multiplayer.Client flipped to null mid-load
+            // (disconnect during async LoadGame), so a worker finalizer can never fall through and pop the main stack.
+            if (!UnityData.IsInMainThread && stack is { Count: > 0 })
             {
                 var state = stack.Pop();
                 seed = (uint)(state & 0xFFFFFFFFu);
                 iterations = (uint)((state >> 32) & 0xFFFFFFFFu);
+                return false;
             }
+            if (!Mine(__runOriginal)) return true;
+            // An unbalanced pop on a worker leaves its state as it is rather than throwing into drawing code
             return false;
         }
     }

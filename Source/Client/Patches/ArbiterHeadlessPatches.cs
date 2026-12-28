@@ -35,25 +35,55 @@ namespace Multiplayer.Client
         static bool Prefix() => false;
     }
 
-    /// Waylith's headless loop (EngineApplication.RunHeadlessLoop) never dispatches OnGUI: only ImguiDispatch does, and
-    /// Bootstrap.ConfigureFrameRenderer creates it for a window only. A synchronous long event with a text and the standard
-    /// window waits until LongEventHandler.DrawLongEventWindowContents sets alreadyDisplayed on a Repaint
-    /// (QueuedLongEvent.ShouldWaitUntilDisplayed), so on a headless instance it never runs. Multiplayer's join point
-    /// ("MpCreatingJoinPoint", AsyncWorldTimeComp) is one: the arbiter stopped at every join point after its own join, sent
-    /// Freeze and never reloaded or uploaded the world, so the join point never ended and a rejoin ("Try resync") waited on
-    /// it forever (1.7 lab mp55/mp56). Nothing is ever displayed here, so the current event counts as displayed and runs on
-    /// the next update, as it does one frame after the window is drawn on a windowed instance. A field write before the
-    /// update, not a patch on the small getter, which the JIT may have inlined into its callers.
+    /// Waylith's headless loop (EngineApplication.RunHeadlessLoop) never dispatches OnGUI, AND in windowed mode
+    /// EngineApplication.RunFrame skips FrameRenderer/ImguiDispatch while the window is minimized or occluded
+    /// (Window.ShouldPresent == false / SurfaceSize.IsZero) while continuing to pump OnUpdate when runInBackground=true.
+    /// A synchronous long event with a text and the standard window waits until LongEventHandler.DrawLongEventWindowContents
+    /// sets alreadyDisplayed on a Repaint (QueuedLongEvent.ShouldWaitUntilDisplayed), so on a headless instance or a
+    /// minimized Waylith window it never runs (freezing MpCreatingJoinPoint, WX_Preparing, MpSaving, etc. indefinitely).
+    /// Headless/arbiter marks alreadyDisplayed immediately; windowed MP sessions (or Mp* events) unblock after 8 consecutive
+    /// Update() frames without an OnGUI Repaint so visible windows still paint normally while minimized windows never deadlock.
     [HarmonyPatch(typeof(LongEventHandler), nameof(LongEventHandler.LongEventsUpdate))]
     static class HeadlessLongEventDisplayed
     {
-        static bool Prepare() => Multiplayer.arbiterInstance || GenCommandLine.CommandLineArgPassed("headless");
+        private const int MinimizedFallbackFrames = 8;
+        private static readonly bool AlwaysHeadless =
+            Multiplayer.arbiterInstance || GenCommandLine.CommandLineArgPassed("headless");
+
+        private static LongEventHandler.QueuedLongEvent lastWaitingEvent;
+        private static int waitingFrames;
 
         static void Prefix()
         {
             var current = LongEventHandler.currentEvent;
-            if (current is { alreadyDisplayed: false })
+            if (current == null || current.alreadyDisplayed || !current.ShouldWaitUntilDisplayed)
+            {
+                lastWaitingEvent = null;
+                waitingFrames = 0;
+                return;
+            }
+
+            bool inMpOrMpEvent = Multiplayer.Client != null
+                || (current.eventTextKey != null && current.eventTextKey.StartsWith("Mp", System.StringComparison.Ordinal));
+
+            if (!ReferenceEquals(current, lastWaitingEvent))
+            {
+                lastWaitingEvent = current;
+                waitingFrames = 1;
+            }
+            else
+            {
+                waitingFrames++;
+            }
+
+            if (Util.EngineWallsCore.ShouldUnblockUndisplayedLongEvent(AlwaysHeadless, inMpOrMpEvent, waitingFrames, MinimizedFallbackFrames))
+            {
                 current.alreadyDisplayed = true;
+                if (!AlwaysHeadless)
+                    Log.Message($"[Multiplayer] Unblocked synchronous long event '{current.eventTextKey ?? current.eventText}' after {waitingFrames} frames without OnGUI repaint (window minimized/occluded)");
+                lastWaitingEvent = null;
+                waitingFrames = 0;
+            }
         }
     }
 

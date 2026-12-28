@@ -71,7 +71,7 @@ namespace Multiplayer.Client.Patches
     // Engine Wall 2 (Vlad's Rand Depth Safety Net):
     // Around each Thing.DoTick in TickList.Tick and each Component tick in
     // MapComponentUtility / WorldComponentUtility / GameComponentUtility:
-    // record Rand.stateStack.Count before the call and unwind any leaked
+    // record OffThreadRand.CurrentStackDepth before the call and unwind any leaked
     // Rand.PushState(s) immediately in finally, logging the exact culprit so
     // an exception or missing PopState in one mod can never corrupt the map's
     // or world's RNG stream for the next thing/component.
@@ -80,12 +80,18 @@ namespace Multiplayer.Client.Patches
     {
         internal static void UnwindIfLeaked(int expectedDepth, string site, object culprit)
         {
-            int curDepth = Rand.stateStack.Count;
+            bool offThread = OffThreadRand.IsOffThreadActive;
+            int curDepth = OffThreadRand.CurrentStackDepth;
             int leaked = EngineWallsCore.ComputeLeakedRandDepth(expectedDepth, curDepth);
             if (leaked > 0)
             {
-                while (Rand.stateStack.Count > expectedDepth)
+                int maxPops = leaked;
+                while (OffThreadRand.CurrentStackDepth > expectedDepth && maxPops-- > 0)
+                {
+                    if (offThread && !OffThreadRand.IsOffThreadActive)
+                        break;
                     Rand.PopState();
+                }
 
                 string typeName = culprit?.GetType().FullName ?? "null";
                 string label = culprit is Thing t ? $"{t.def?.defName ?? "?"}#{t.thingIDNumber}" : culprit?.ToString() ?? "null";
@@ -115,14 +121,14 @@ namespace Multiplayer.Client.Patches
                 return;
             }
 
-            int depth = Rand.stateStack.Count;
+            int depth = OffThreadRand.CurrentStackDepth;
             try
             {
                 thing.DoTick();
             }
             finally
             {
-                if (Rand.stateStack.Count != depth)
+                if (OffThreadRand.CurrentStackDepth != depth)
                     UnwindIfLeaked(depth, "TickList.Tick", thing);
             }
         }
@@ -135,14 +141,14 @@ namespace Multiplayer.Client.Patches
                 return;
             }
 
-            int depth = Rand.stateStack.Count;
+            int depth = OffThreadRand.CurrentStackDepth;
             try
             {
                 comp.MapComponentTick();
             }
             finally
             {
-                if (Rand.stateStack.Count != depth)
+                if (OffThreadRand.CurrentStackDepth != depth)
                     UnwindIfLeaked(depth, "MapComponentTick", comp);
             }
         }
@@ -155,14 +161,14 @@ namespace Multiplayer.Client.Patches
                 return;
             }
 
-            int depth = Rand.stateStack.Count;
+            int depth = OffThreadRand.CurrentStackDepth;
             try
             {
                 comp.WorldComponentTick();
             }
             finally
             {
-                if (Rand.stateStack.Count != depth)
+                if (OffThreadRand.CurrentStackDepth != depth)
                     UnwindIfLeaked(depth, "WorldComponentTick", comp);
             }
         }
@@ -175,14 +181,14 @@ namespace Multiplayer.Client.Patches
                 return;
             }
 
-            int depth = Rand.stateStack.Count;
+            int depth = OffThreadRand.CurrentStackDepth;
             try
             {
                 comp.GameComponentTick();
             }
             finally
             {
-                if (Rand.stateStack.Count != depth)
+                if (OffThreadRand.CurrentStackDepth != depth)
                     UnwindIfLeaked(depth, "GameComponentTick", comp);
             }
         }
@@ -320,7 +326,8 @@ namespace Multiplayer.Client.Patches
 
             int worldSeed = Find.World?.ConstantRandSeed ?? 1;
             int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, comp.map?.uniqueID ?? 0, worldSeed);
-            int depthBefore = Rand.stateStack.Count;
+            bool offThread = OffThreadRand.IsOffThreadActive;
+            int depthBefore = OffThreadRand.CurrentStackDepth;
             Rand.PushState(seed);
             try
             {
@@ -328,10 +335,13 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depthBefore + 1)
-                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.MapFinalizeInit", comp);
-                if (Rand.stateStack.Count > depthBefore)
-                    Rand.PopState();
+                if (!offThread || OffThreadRand.IsOffThreadActive)
+                {
+                    if (OffThreadRand.CurrentStackDepth > depthBefore + 1)
+                        RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.MapFinalizeInit", comp);
+                    if (OffThreadRand.CurrentStackDepth > depthBefore)
+                        Rand.PopState();
+                }
             }
         }
 
@@ -345,7 +355,8 @@ namespace Multiplayer.Client.Patches
 
             int worldSeed = Find.World?.ConstantRandSeed ?? 1;
             int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, ScopeWorldFinalize, worldSeed);
-            int depthBefore = Rand.stateStack.Count;
+            bool offThread = OffThreadRand.IsOffThreadActive;
+            int depthBefore = OffThreadRand.CurrentStackDepth;
             Rand.PushState(seed);
             try
             {
@@ -353,10 +364,13 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depthBefore + 1)
-                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.WorldFinalizeInit", comp);
-                if (Rand.stateStack.Count > depthBefore)
-                    Rand.PopState();
+                if (!offThread || OffThreadRand.IsOffThreadActive)
+                {
+                    if (OffThreadRand.CurrentStackDepth > depthBefore + 1)
+                        RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.WorldFinalizeInit", comp);
+                    if (OffThreadRand.CurrentStackDepth > depthBefore)
+                        Rand.PopState();
+                }
             }
         }
 
@@ -370,7 +384,8 @@ namespace Multiplayer.Client.Patches
 
             int worldSeed = Find.World?.ConstantRandSeed ?? 1;
             int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, ScopeGameFinalize, worldSeed);
-            int depthBefore = Rand.stateStack.Count;
+            bool offThread = OffThreadRand.IsOffThreadActive;
+            int depthBefore = OffThreadRand.CurrentStackDepth;
             Rand.PushState(seed);
             try
             {
@@ -378,10 +393,13 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depthBefore + 1)
-                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.GameFinalizeInit", comp);
-                if (Rand.stateStack.Count > depthBefore)
-                    Rand.PopState();
+                if (!offThread || OffThreadRand.IsOffThreadActive)
+                {
+                    if (OffThreadRand.CurrentStackDepth > depthBefore + 1)
+                        RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.GameFinalizeInit", comp);
+                    if (OffThreadRand.CurrentStackDepth > depthBefore)
+                        Rand.PopState();
+                }
             }
         }
 
@@ -395,7 +413,8 @@ namespace Multiplayer.Client.Patches
 
             int worldSeed = Find.World?.ConstantRandSeed ?? 1;
             int seed = EngineWallsCore.ComputeComponentLoadSeed(comp.GetType().FullName, ScopeGameLoaded, worldSeed);
-            int depthBefore = Rand.stateStack.Count;
+            bool offThread = OffThreadRand.IsOffThreadActive;
+            int depthBefore = OffThreadRand.CurrentStackDepth;
             Rand.PushState(seed);
             try
             {
@@ -403,10 +422,13 @@ namespace Multiplayer.Client.Patches
             }
             finally
             {
-                if (Rand.stateStack.Count > depthBefore + 1)
-                    RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.GameLoadedGame", comp);
-                if (Rand.stateStack.Count > depthBefore)
-                    Rand.PopState();
+                if (!offThread || OffThreadRand.IsOffThreadActive)
+                {
+                    if (OffThreadRand.CurrentStackDepth > depthBefore + 1)
+                        RandDepthGuard.UnwindIfLeaked(depthBefore + 1, "Wall4.GameLoadedGame", comp);
+                    if (OffThreadRand.CurrentStackDepth > depthBefore)
+                        Rand.PopState();
+                }
             }
         }
     }
@@ -512,6 +534,7 @@ namespace Multiplayer.Client.Patches
     internal struct LoadStageRandState
     {
         public bool Pushed;
+        public bool OffThread;
         public int DepthBefore;
     }
 
@@ -533,7 +556,8 @@ namespace Multiplayer.Client.Patches
                 "Wall4.World.ExposeData",
                 EngineWallsCore.ScopeWorldExposeDataBase + (int)Scribe.mode,
                 1);
-            __state.DepthBefore = Rand.stateStack.Count;
+            __state.OffThread = OffThreadRand.IsOffThreadActive;
+            __state.DepthBefore = OffThreadRand.CurrentStackDepth;
             Rand.PushState(seed);
             __state.Pushed = true;
         }
@@ -543,9 +567,11 @@ namespace Multiplayer.Client.Patches
         {
             if (!__state.Pushed)
                 return;
-            if (Rand.stateStack.Count > __state.DepthBefore + 1)
+            if (__state.OffThread && !OffThreadRand.IsOffThreadActive)
+                return;
+            if (OffThreadRand.CurrentStackDepth > __state.DepthBefore + 1)
                 RandDepthGuard.UnwindIfLeaked(__state.DepthBefore + 1, "Wall4.World.ExposeData", typeof(World));
-            if (Rand.stateStack.Count > __state.DepthBefore)
+            if (OffThreadRand.CurrentStackDepth > __state.DepthBefore)
                 Rand.PopState();
         }
     }
@@ -565,7 +591,8 @@ namespace Multiplayer.Client.Patches
                 "Wall4.Game.FinalizeInit",
                 EngineWallsCore.ScopeGameFinalizeInitStage,
                 worldSeed);
-            __state.DepthBefore = Rand.stateStack.Count;
+            __state.OffThread = OffThreadRand.IsOffThreadActive;
+            __state.DepthBefore = OffThreadRand.CurrentStackDepth;
             Rand.PushState(seed);
             __state.Pushed = true;
         }
@@ -575,9 +602,11 @@ namespace Multiplayer.Client.Patches
         {
             if (!__state.Pushed)
                 return;
-            if (Rand.stateStack.Count > __state.DepthBefore + 1)
+            if (__state.OffThread && !OffThreadRand.IsOffThreadActive)
+                return;
+            if (OffThreadRand.CurrentStackDepth > __state.DepthBefore + 1)
                 RandDepthGuard.UnwindIfLeaked(__state.DepthBefore + 1, "Wall4.Game.FinalizeInit", typeof(Game));
-            if (Rand.stateStack.Count > __state.DepthBefore)
+            if (OffThreadRand.CurrentStackDepth > __state.DepthBefore)
                 Rand.PopState();
         }
     }
@@ -597,7 +626,8 @@ namespace Multiplayer.Client.Patches
 
             int worldSeed = Find.World?.ConstantRandSeed ?? 1;
             int seed = EngineWallsCore.ComputeComponentLoadSeed("Wall4.AddNeed:" + nd.defName, ___pawn.thingIDNumber, worldSeed);
-            __state.DepthBefore = Rand.stateStack.Count;
+            __state.OffThread = OffThreadRand.IsOffThreadActive;
+            __state.DepthBefore = OffThreadRand.CurrentStackDepth;
             Rand.PushState(seed);
             __state.Pushed = true;
         }
@@ -606,9 +636,11 @@ namespace Multiplayer.Client.Patches
         {
             if (!__state.Pushed)
                 return;
-            if (Rand.stateStack.Count > __state.DepthBefore + 1)
+            if (__state.OffThread && !OffThreadRand.IsOffThreadActive)
+                return;
+            if (OffThreadRand.CurrentStackDepth > __state.DepthBefore + 1)
                 RandDepthGuard.UnwindIfLeaked(__state.DepthBefore + 1, "Wall4.AddNeed", ___pawn);
-            if (Rand.stateStack.Count > __state.DepthBefore)
+            if (OffThreadRand.CurrentStackDepth > __state.DepthBefore)
                 Rand.PopState();
         }
     }
