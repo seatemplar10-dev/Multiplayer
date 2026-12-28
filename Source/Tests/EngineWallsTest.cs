@@ -143,4 +143,41 @@ public class EngineWallsTest
         EngineWallsCore.ShouldSeedLoadGameEndQueue(true, true, true, false, true, true).Should().BeFalse();
         EngineWallsCore.ShouldSeedLoadGameEndQueue(false, true, true, false, false, true).Should().BeFalse();
     }
+
+    [Test]
+    public void Wall4_LoadQueueActionSeed_DeterministicAndIndependentOfExtraActions()
+    {
+        int a0 = EngineWallsCore.ComputeLoadQueueActionSeed("ModA.Loader", "OnFinished", 0, 777);
+        int a0Repeat = EngineWallsCore.ComputeLoadQueueActionSeed("ModA.Loader", "OnFinished", 0, 777);
+        int a1 = EngineWallsCore.ComputeLoadQueueActionSeed("ModA.Loader", "OnFinished", 1, 777);
+        int b0 = EngineWallsCore.ComputeLoadQueueActionSeed("ModB.Loader", "OnFinished", 0, 777);
+        int a0OtherWorld = EngineWallsCore.ComputeLoadQueueActionSeed("ModA.Loader", "OnFinished", 0, 888);
+
+        a0.Should().Be(a0Repeat);
+        a0.Should().NotBe(a1);
+        a0.Should().NotBe(b0);
+        a0.Should().NotBe(a0OtherWorld);
+
+        // Simulate Host queue [ModA.OnFinished, ModB.OnFinished] vs Joiner queue [UiOnly.Warmup, ModA.OnFinished, ModB.OnFinished]:
+        // per-method occurrence counters give ModA#0 and ModB#0 identical seeds on both PCs.
+        static Dictionary<string, int> CollectSeeds((string Type, string Method)[] queue, int worldSeed)
+        {
+            var occ = new Dictionary<string, int>(StringComparer.Ordinal);
+            var seeds = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var item in queue)
+            {
+                string key = item.Type + "::" + item.Method;
+                occ.TryGetValue(key, out int idx);
+                occ[key] = idx + 1;
+                seeds[$"{key}#{idx}"] = EngineWallsCore.ComputeLoadQueueActionSeed(item.Type, item.Method, idx, worldSeed);
+            }
+            return seeds;
+        }
+
+        var host = CollectSeeds(new[] { ("ModA.Loader", "OnFinished"), ("ModB.Loader", "OnFinished") }, 4242);
+        var joiner = CollectSeeds(new[] { ("UiMod.Panel", "Prewarm"), ("ModA.Loader", "OnFinished"), ("ModB.Loader", "OnFinished") }, 4242);
+
+        joiner["ModA.Loader::OnFinished#0"].Should().Be(host["ModA.Loader::OnFinished#0"]);
+        joiner["ModB.Loader::OnFinished#0"].Should().Be(host["ModB.Loader::OnFinished#0"]);
+    }
 }

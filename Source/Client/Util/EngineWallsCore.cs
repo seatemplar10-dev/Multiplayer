@@ -138,6 +138,20 @@ public static class EngineWallsCore
     public static int ComputeLoadStageSeed(string stageName, int scopeId, int worldConstantSeed) =>
         ComputeComponentLoadSeed(stageName, scopeId, worldConstantSeed);
 
+    // Wall 4 (Vlad note #1): per-action deterministic seed for LoadGame ExecuteWhenFinished queues.
+    // Keyed by (declaringType::methodName, per-method occurrence index, worldSeed) rather than global list index
+    // so an extra UI-only action on one PC cannot shift the Rand/UnityRandom stream of any shared action after it.
+    public static int ComputeLoadQueueActionSeed(
+        string? declaringTypeFullName,
+        string? methodName,
+        int occurrenceIndex,
+        int worldConstantSeed)
+    {
+        string key = (declaringTypeFullName ?? "<null>") + "::" + (methodName ?? "<null>");
+        int scope = unchecked(ScopeLoadGameWhenFinished ^ (int)((uint)occurrenceIndex * 0x9E3779B1u));
+        return ComputeComponentLoadSeed(key, scope, worldConstantSeed);
+    }
+
     public static bool ShouldSeedLoadGameEndQueue(
         bool inMp,
         bool mainThread,
