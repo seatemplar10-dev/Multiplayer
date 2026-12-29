@@ -34,12 +34,12 @@ namespace Multiplayer.Client
                 }
                 else if (session.uiDirty)
                 {
-                    Notify_TransferablesChanged();
                     startingTile = session.startingTile;
                     destinationTile = session.destinationTile;
                     autoSelectTravelSupplies = session.autoSelectTravelSupplies;
-                    if (autoSelectTravelSupplies)
-                        SelectApproximateBestTravelSupplies();
+                    if (travelSuppliesTransfer != null)
+                        travelSuppliesTransfer.readOnly = autoSelectTravelSupplies;
+                    Notify_TransferablesChanged();
 
                     session.uiDirty = false;
                 }

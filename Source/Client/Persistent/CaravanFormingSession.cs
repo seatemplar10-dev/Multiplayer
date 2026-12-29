@@ -55,13 +55,13 @@ namespace Multiplayer.Client
 
         private void AddItems()
         {
-            transferables = BuildTransferables();
+            transferables = BuildTransferables(initAutoSelect: true);
         }
 
         // FIXES row 273 (v2): list the map without CalculateAndRecacheTransferables. That also builds the window widgets,
         // and Vehicle Framework's postfix on CreateCaravanTransferableWidgets then overwrites its static Vehicles-tab list on
         // every PC (synced code), so one faction's click put its list into another player's open caravan window.
-        private List<TransferableOneWay> BuildTransferables()
+        private List<TransferableOneWay> BuildTransferables(bool initAutoSelect = false)
         {
             if (LabOff.Row(273)) // pre-fix (3803e15^): CalculateAndRecacheTransferables, which also builds the window widgets
             {
@@ -75,9 +75,14 @@ namespace Multiplayer.Client
 
             var dialog = new CaravanFormingProxy(sessionId, map, reform, null, mapAboutToBeRemoved, meetingSpot)
             {
-                autoSelectTravelSupplies = autoSelectTravelSupplies,
                 transferables = new List<TransferableOneWay>()
             };
+            // Respect Dialog_FormCaravan..ctor postfixes (e.g. AutoSelectBegone) deterministically across all peers
+            // on initial session creation, instead of overwriting with hardcoded !reform.
+            if (initAutoSelect)
+                autoSelectTravelSupplies = dialog.autoSelectTravelSupplies;
+            else
+                dialog.autoSelectTravelSupplies = autoSelectTravelSupplies;
             dialog.AddPawnsToTransferables();
             dialog.AddItemsToTransferables();
             return dialog.transferables;
@@ -132,6 +137,8 @@ namespace Multiplayer.Client
                 dialog.CurrentTile,
                 mapAboutToBeRemoved
             );
+            if (dialog.travelSuppliesTransfer != null)
+                dialog.travelSuppliesTransfer.readOnly = dialog.autoSelectTravelSupplies;
 
             dialog.Notify_TransferablesChanged();
             Find.WindowStack.Add(dialog);
