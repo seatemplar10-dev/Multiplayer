@@ -216,8 +216,8 @@ namespace Multiplayer.Client.Patches
         // The original DispatchInput body, with its press loop and release loop replaced by one ordered loop
         static void Replay(object self, object host)
         {
-            var vector = (Vector2)readPhysMouse.Invoke(null, new[] { host });
-            var mods = (EventModifiers)readModifiers.Invoke(null, null);
+            var vector = (Vector2)readPhysMouse.Invoke(readPhysMouse.IsStatic ? null : self, new[] { host });
+            var mods = (EventModifiers)readModifiers.Invoke(readModifiers.IsStatic ? null : self, null);
             bool hasLast = (bool)hasLastPhysField.GetValue(self);
             var last = (Vector2)lastPhysField.GetValue(self);
             var delta = hasLast ? vector - last : Vector2.zero;
