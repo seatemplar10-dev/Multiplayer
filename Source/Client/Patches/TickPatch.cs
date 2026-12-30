@@ -112,11 +112,15 @@ namespace Multiplayer.Client
                 SimpleProfiler.Start();
 
             RunCmds();
-            if  (LongEventHandler.eventQueue.Count == 0)
+            double doTickMs = 0.0;
+            if (LongEventHandler.eventQueue.Count == 0)
             {
                 DoUpdate(out var worked);
+                doTickMs = updateTimer.Elapsed.TotalMilliseconds;
                 if (worked) workTicks++;
             }
+
+            Util.StallTelemetry.OnFrame(doTickMs, ticksBehind);
 
             if (MpVersion.IsDebug)
                 SimpleProfiler.Pause();

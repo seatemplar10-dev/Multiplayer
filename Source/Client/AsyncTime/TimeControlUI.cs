@@ -295,8 +295,8 @@ public static class ColonistBarTimeControl
     // titles and weapon strips) instead of vanilla GroupFrameRect so || and Dialogs never overlap portraits.
     private static bool uiRethemedProbed;
     private static Func<bool> uiRethemedBarOn;
-    private static FieldInfo uiRethemedClustersField;
-    private static FieldInfo uiRethemedClusterFrameField;
+    private static Func<IList> uiRethemedClustersGetter;
+    private static Func<object, Rect> uiRethemedClusterFrameGetter;
 
     private static bool IsSpectator =>
         Multiplayer.Client != null &&
@@ -341,27 +341,44 @@ public static class ColonistBarTimeControl
                 var barOnGetter = partType != null ? AccessTools.PropertyGetter(partType, "BarOn") : null;
                 if (barOnGetter != null && layoutType != null && clusterType != null)
                 {
-                    uiRethemedBarOn = AccessTools.MethodDelegate<Func<bool>>(barOnGetter);
-                    uiRethemedClustersField = AccessTools.Field(layoutType, "Clusters");
-                    uiRethemedClusterFrameField = AccessTools.Field(clusterType, "frame");
+                    var clustersField = AccessTools.Field(layoutType, "Clusters");
+                    var frameField = AccessTools.Field(clusterType, "frame");
+                    if (clustersField != null && frameField != null && frameField.FieldType == typeof(Rect))
+                    {
+                        uiRethemedBarOn = AccessTools.MethodDelegate<Func<bool>>(barOnGetter);
+                        uiRethemedClustersGetter = System.Linq.Expressions.Expression.Lambda<Func<IList>>(
+                            System.Linq.Expressions.Expression.Convert(
+                                System.Linq.Expressions.Expression.Field(null, clustersField),
+                                typeof(IList))).Compile();
+                        var pObj = System.Linq.Expressions.Expression.Parameter(typeof(object), "c");
+                        uiRethemedClusterFrameGetter = System.Linq.Expressions.Expression.Lambda<Func<object, Rect>>(
+                            System.Linq.Expressions.Expression.Field(
+                                System.Linq.Expressions.Expression.Convert(pObj, clusterType),
+                                frameField),
+                            pObj).Compile();
+                    }
                 }
             }
             catch (Exception)
             {
                 uiRethemedBarOn = null;
-                uiRethemedClustersField = null;
-                uiRethemedClusterFrameField = null;
+                uiRethemedClustersGetter = null;
+                uiRethemedClusterFrameGetter = null;
             }
         }
 
-        if (uiRethemedBarOn != null && uiRethemedClustersField != null && uiRethemedClusterFrameField != null)
+        if (uiRethemedBarOn != null && uiRethemedClustersGetter != null && uiRethemedClusterFrameGetter != null)
         {
             try
             {
-                if (uiRethemedBarOn() && uiRethemedClustersField.GetValue(null) is IList clusters && group >= 0 && group < clusters.Count)
+                var clusters = uiRethemedBarOn() ? uiRethemedClustersGetter() : null;
+                if (clusters != null && group >= 0 && group < clusters.Count)
                 {
                     var cluster = clusters[group];
-                    if (cluster == null || !(uiRethemedClusterFrameField.GetValue(cluster) is Rect frame) || frame.width <= 0f || frame.height <= 0f)
+                    if (cluster == null)
+                        return false;
+                    Rect frame = uiRethemedClusterFrameGetter(cluster);
+                    if (frame.width <= 0f || frame.height <= 0f)
                         return false; // Folded-into-square or hidden cluster: skip rather than clamping parked (-10000) coords
 
                     const float gap = 4f;
@@ -376,7 +393,9 @@ public static class ColonistBarTimeControl
                     {
                         if (i == group) continue;
                         var otherObj = clusters[i];
-                        if (otherObj == null || !(uiRethemedClusterFrameField.GetValue(otherObj) is Rect other) || other.width <= 0f || other.height <= 0f)
+                        if (otherObj == null) continue;
+                        Rect other = uiRethemedClusterFrameGetter(otherObj);
+                        if (other.width <= 0f || other.height <= 0f)
                             continue;
                         if (below.Overlaps(other))
                         {
@@ -401,7 +420,9 @@ public static class ColonistBarTimeControl
                         {
                             if (i == group) continue;
                             var otherObj = clusters[i];
-                            if (otherObj == null || !(uiRethemedClusterFrameField.GetValue(otherObj) is Rect other) || other.width <= 0f || other.height <= 0f)
+                            if (otherObj == null) continue;
+                            Rect other = uiRethemedClusterFrameGetter(otherObj);
+                            if (other.width <= 0f || other.height <= 0f)
                                 continue;
                             if (rightCandidate.Overlaps(other))
                             {
@@ -427,7 +448,9 @@ public static class ColonistBarTimeControl
                         {
                             if (i == group) continue;
                             var otherObj = clusters[i];
-                            if (otherObj == null || !(uiRethemedClusterFrameField.GetValue(otherObj) is Rect other) || other.width <= 0f || other.height <= 0f)
+                            if (otherObj == null) continue;
+                            Rect other = uiRethemedClusterFrameGetter(otherObj);
+                            if (other.width <= 0f || other.height <= 0f)
                                 continue;
                             if (dropped.Overlaps(other) && other.yMax > lowestBlockerYMax)
                             {

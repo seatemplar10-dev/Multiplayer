@@ -15,7 +15,15 @@ public class PauseLockSession : Session, ISessionWithCreationRestrictions
 
     public PauseLockSession(Map _) : base(null) { }
 
-    public override bool IsCurrentlyPausing(Map map) => pauseLocks.Any(x => x(map));
+    public override bool IsCurrentlyPausing(Map map)
+    {
+        for (int i = 0; i < pauseLocks.Count; i++)
+        {
+            if (pauseLocks[i](map))
+                return true;
+        }
+        return false;
+    }
 
     // Should we add some message explaining pause locks/having a list of pausing ones?
     public override FloatMenuOption GetBlockingWindowOptions(ColonistBar.Entry entry) => null;
