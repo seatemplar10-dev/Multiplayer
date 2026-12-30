@@ -14,7 +14,7 @@ namespace Multiplayer.Client
     {
         // Unity's -nographics left GUI.skin unusable. RimWorld 1.7's GUI.skin is a plain static field that works in
         // -headless, and a fresh GUISkin per call would build its styles every time.
-        static bool Prepare() => Native.IsMono;
+        static bool Prepare() => Native.IsMono && Multiplayer.arbiterInstance;
 
         static MethodBase TargetMethod()
         {
@@ -32,6 +32,8 @@ namespace Multiplayer.Client
     [HarmonyPatch]
     static class RenderTextureCreatePatch
     {
+        static bool Prepare() => Multiplayer.arbiterInstance;
+
         static MethodInfo IsCreated = AccessTools.Method(typeof(RenderTexture), nameof(RenderTexture.IsCreated));
         static FieldInfo ArbiterField = AccessTools.Field(typeof(Multiplayer), nameof(Multiplayer.arbiterInstance));
 
@@ -59,6 +61,8 @@ namespace Multiplayer.Client
     [HarmonyPatch]
     static class CancelForArbiter
     {
+        static bool Prepare() => Multiplayer.arbiterInstance;
+
         static IEnumerable<MethodBase> TargetMethods()
         {
             yield return AccessTools.Method(typeof(WaterInfo), nameof(WaterInfo.SetTextures));
@@ -79,6 +83,8 @@ namespace Multiplayer.Client
     [HarmonyPatch(typeof(WorldGrid), (nameof(WorldGrid.InitializeGlobalLayers)))]
     static class NoWorldRenderLayersForArbiter
     {
+        static bool Prepare() => Multiplayer.arbiterInstance;
+
         static bool Prefix() => !Multiplayer.arbiterInstance;
 
         static void Postfix(WorldGrid __instance)
@@ -92,6 +98,8 @@ namespace Multiplayer.Client
     [HarmonyPatch(typeof(PlanetLayer), nameof(PlanetLayer.InitializeLayer))]
     static class NoPlanetRenderLayersForArbiter
     {
+        static bool Prepare() => Multiplayer.arbiterInstance;
+
         static void Postfix(PlanetLayer __instance)
         {
             if (Multiplayer.arbiterInstance)

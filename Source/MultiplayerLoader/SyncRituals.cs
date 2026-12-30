@@ -32,6 +32,10 @@ public static class SyncRituals
     // (closed PawnRoleSelectionWidgetBase<> type, method name) -> unpatched copy taking the instance first
     private static readonly Dictionary<(Type, string), MethodInfo> originals = new();
 
+    // Defense-in-depth guard against re-entrant recursion if an uncaptured instantiation ever appears post-patch
+    [ThreadStatic] private static int runDepth;
+    private const int MaxRunDepth = 16;
+
     public static void Init(Harmony harmony)
     {
         void Register(string method, Type widgetType, Action<ISyncMethod> postProcess = null)
@@ -42,12 +46,35 @@ public static class SyncRituals
             syncMethods[(widgetType, method)] = newSyncMethod;
         }
 
-        void Patch(string method, string prefix)
+        var closedBaseTypes = CollectClosedBaseTypes();
+        var pendingPatches = new List<(MethodInfo target, string prefix)>(5);
+
+        void QueuePatch(string method, string prefix)
         {
-            // Patching one instantiation patches the body every reference-type instantiation shares
-            harmony.Patch(
-                AccessTools.DeclaredMethod(typeof(PawnRoleSelectionWidgetBase<RitualRole>), method),
-                prefix: new HarmonyMethod(typeof(SyncRituals), prefix));
+            var target = AccessTools.DeclaredMethod(typeof(PawnRoleSelectionWidgetBase<RitualRole>), method);
+            // Under RimWorld 1.7's HarmonyMod.RuntimeILPatching, patching rewrites the method's runtime IL body
+            // in place so GetMethodBody() after Patch() returns the patched IL (starting with our prefix).
+            // Capture unpatched DynamicMethodDefinition copies for every closed instantiation BEFORE patching.
+            foreach (var baseType in closedBaseTypes)
+            {
+                if (baseType == typeof(PawnRoleSelectionWidgetBase<RitualRole>) ||
+                    baseType == typeof(PawnRoleSelectionWidgetBase<PsychicRitualRoleDef>))
+                {
+                    CaptureOriginal(baseType, target);
+                }
+                else
+                {
+                    try
+                    {
+                        CaptureOriginal(baseType, target);
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Warning($"[MP] SyncRituals: failed to pre-capture {baseType.FullName}::{target.Name}: {e}");
+                    }
+                }
+            }
+            pendingPatches.Add((target, prefix));
         }
 
         var ritualRolesSerializer = Serializer.New<IEnumerable<RitualRole>, (PawnRitualRoleSelectionWidget roleSelectionWidget, string Key)>(
@@ -62,17 +89,17 @@ public static class SyncRituals
         const string tryAssignReplace = nameof(PawnRoleSelectionWidgetBase<RitualRole>.TryAssignReplace);
         Register(tryAssignReplace, typeof(PawnRitualRoleSelectionWidget), m => m.TransformArgument(1, ritualRolesSerializer));
         Register(tryAssignReplace, typeof(PawnPsychicRitualRoleSelectionWidget), m => m.TransformArgument(1, psychicRitualRolesSerializer));
-        Patch(tryAssignReplace, nameof(TryAssignReplacePrefix));
+        QueuePatch(tryAssignReplace, nameof(TryAssignReplacePrefix));
 
         const string tryAssignAnyRole = nameof(PawnRoleSelectionWidgetBase<RitualRole>.TryAssignAnyRole);
         Register(tryAssignAnyRole, typeof(PawnRitualRoleSelectionWidget));
         Register(tryAssignAnyRole, typeof(PawnPsychicRitualRoleSelectionWidget));
-        Patch(tryAssignAnyRole, nameof(TryAssignAnyRolePrefix));
+        QueuePatch(tryAssignAnyRole, nameof(TryAssignAnyRolePrefix));
 
         const string tryAssign = nameof(PawnRoleSelectionWidgetBase<RitualRole>.TryAssign);
         Register(tryAssign, typeof(PawnRitualRoleSelectionWidget), m => m.TransformArgument(1, ritualRolesSerializer));
         Register(tryAssign, typeof(PawnPsychicRitualRoleSelectionWidget), m => m.TransformArgument(1, psychicRitualRolesSerializer));
-        Patch(tryAssign, nameof(TryAssignPrefix));
+        QueuePatch(tryAssign, nameof(TryAssignPrefix));
 
         // Ordinal 7: roles right click delegate (try assign spectate)
         // Ordinal 2: not participating left click delegate (try assign any role or spectate)
@@ -84,7 +111,77 @@ public static class SyncRituals
                 lambdaOrdinal: ordinal).Name;
             Register(lambda, typeof(PawnRitualRoleSelectionWidget));
             Register(lambda, typeof(PawnPsychicRitualRoleSelectionWidget));
-            Patch(lambda, nameof(PawnLambdaPrefix));
+            QueuePatch(lambda, nameof(PawnLambdaPrefix));
+        }
+
+        // Apply all Harmony patches only after every unpatched copy has been captured
+        foreach (var (target, prefix) in pendingPatches)
+        {
+            // Patching one instantiation patches the body every reference-type instantiation shares
+            harmony.Patch(target, prefix: new HarmonyMethod(typeof(SyncRituals), prefix));
+        }
+    }
+
+    private static HashSet<Type> CollectClosedBaseTypes()
+    {
+        var result = new HashSet<Type>
+        {
+            typeof(PawnRoleSelectionWidgetBase<RitualRole>),
+            typeof(PawnRoleSelectionWidgetBase<PsychicRitualRoleDef>)
+        };
+
+        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            Type[] types;
+            try
+            {
+                types = asm.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                types = e.Types;
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (types == null) continue;
+            for (int i = 0; i < types.Length; i++)
+            {
+                var cur = types[i];
+                if (cur == null || cur.ContainsGenericParameters) continue;
+                while (cur != null)
+                {
+                    if (cur.IsGenericType && !cur.ContainsGenericParameters &&
+                        cur.GetGenericTypeDefinition() == typeof(PawnRoleSelectionWidgetBase<>))
+                    {
+                        result.Add(cur);
+                        break;
+                    }
+                    cur = cur.BaseType;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static MethodInfo CaptureOriginal(Type baseType, MethodBase target)
+    {
+        lock (originals)
+        {
+            if (originals.TryGetValue((baseType, target.Name), out var copy))
+                return copy;
+
+            // A closed generic type's methods keep the generic definition's metadata token
+            var closed = AccessTools.GetDeclaredMethods(baseType)
+                .First(m => m.MetadataToken == target.MetadataToken && m.Module == target.Module);
+
+            // Must be called before harmony.Patch on target under RuntimeILPatching so GetMethodBody() is unpatched
+            copy = new DynamicMethodDefinition(closed).Generate();
+            originals[(baseType, target.Name)] = copy;
+            return copy;
         }
     }
 
@@ -121,8 +218,22 @@ public static class SyncRituals
         if (syncMethods.TryGetValue((instance.GetType(), patched.Name), out var sync) && sync.DoSync(instance, args))
             return null;
 
-        return Original(instance.GetType(), patched)
-            .Invoke(null, BindingFlags.DoNotWrapExceptions, null, [instance, ..args], null);
+        if (runDepth >= MaxRunDepth)
+        {
+            Log.ErrorOnce($"[MP] SyncRituals recursion guard tripped for {instance.GetType().FullName}::{patched.Name}", 0x52495455);
+            return null;
+        }
+
+        runDepth++;
+        try
+        {
+            return Original(instance.GetType(), patched)
+                .Invoke(null, BindingFlags.DoNotWrapExceptions, null, [instance, ..args], null);
+        }
+        finally
+        {
+            runDepth--;
+        }
     }
 
     private static MethodInfo Original(Type instanceType, MethodBase patched)
@@ -131,20 +242,7 @@ public static class SyncRituals
         while (!baseType.IsGenericType || baseType.GetGenericTypeDefinition() != typeof(PawnRoleSelectionWidgetBase<>))
             baseType = baseType.BaseType;
 
-        lock (originals)
-        {
-            if (originals.TryGetValue((baseType, patched.Name), out var copy))
-                return copy;
-
-            // A closed generic type's methods keep the generic definition's metadata token
-            var closed = AccessTools.GetDeclaredMethods(baseType)
-                .First(m => m.MetadataToken == patched.MetadataToken && m.Module == patched.Module);
-
-            // DynamicMethodDefinition reads the IL from metadata, so the copy is the unpatched original
-            copy = new DynamicMethodDefinition(closed).Generate();
-            originals[(baseType, patched.Name)] = copy;
-            return copy;
-        }
+        return CaptureOriginal(baseType, patched);
     }
 
     private static (WidgetType roleSelectionWidget, string Key) RitualRoleWriter<WidgetType, RoleType>(IEnumerable<RoleType> roles, object target, object[] _)

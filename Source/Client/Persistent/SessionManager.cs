@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using Multiplayer.API;
 using Multiplayer.Client.Desyncs;
@@ -12,15 +13,19 @@ namespace Multiplayer.Client.Persistent;
 
 public class SessionManager : IHasSessionData, ISessionManager
 {
-    public IReadOnlyList<Session> AllSessions => allSessions.AsReadOnly();
-    public IReadOnlyList<ExposableSession> ExposableSessions => exposableSessions.AsReadOnly();
-    public IReadOnlyList<SemiPersistentSession> SemiPersistentSessions => semiPersistentSessions.AsReadOnly();
-    public IReadOnlyList<ITickingSession> TickingSessions => tickingSessions.AsReadOnly();
+    public IReadOnlyList<Session> AllSessions => allSessionsReadOnly;
+    public IReadOnlyList<ExposableSession> ExposableSessions => exposableSessionsReadOnly;
+    public IReadOnlyList<SemiPersistentSession> SemiPersistentSessions => semiPersistentSessionsReadOnly;
+    public IReadOnlyList<ITickingSession> TickingSessions => tickingSessionsReadOnly;
 
     private List<Session> allSessions = new();
     private List<ExposableSession> exposableSessions = new();
     private List<SemiPersistentSession> semiPersistentSessions = new();
     private List<ITickingSession> tickingSessions = new();
+    private ReadOnlyCollection<Session> allSessionsReadOnly;
+    private ReadOnlyCollection<ExposableSession> exposableSessionsReadOnly;
+    private ReadOnlyCollection<SemiPersistentSession> semiPersistentSessionsReadOnly;
+    private ReadOnlyCollection<ITickingSession> tickingSessionsReadOnly;
     private static HashSet<Type> tempCleanupLoggingTypes = new();
 
     public Map Map { get; }
@@ -29,6 +34,15 @@ public class SessionManager : IHasSessionData, ISessionManager
     public SessionManager(Map map)
     {
         Map = map;
+        RefreshReadOnlyWrappers();
+    }
+
+    private void RefreshReadOnlyWrappers()
+    {
+        allSessionsReadOnly = allSessions.AsReadOnly();
+        exposableSessionsReadOnly = exposableSessions.AsReadOnly();
+        semiPersistentSessionsReadOnly = semiPersistentSessions.AsReadOnly();
+        tickingSessionsReadOnly = tickingSessions.AsReadOnly();
     }
 
     public bool AddSession(Session session)
@@ -223,12 +237,18 @@ public class SessionManager : IHasSessionData, ISessionManager
     {
         Scribe_Collections.Look(ref exposableSessions, "sessions", LookMode.Deep, Map);
 
-        if (Scribe.mode == LoadSaveMode.PostLoadInit)
+        if (Scribe.mode == LoadSaveMode.LoadingVars)
+        {
+            exposableSessions ??= new();
+            exposableSessionsReadOnly = exposableSessions.AsReadOnly();
+        }
+        else if (Scribe.mode == LoadSaveMode.PostLoadInit)
         {
             allSessions ??= new();
             exposableSessions ??= new();
             semiPersistentSessions ??= new();
             tickingSessions ??= new();
+            RefreshReadOnlyWrappers();
 
             // Clear the set to make sure it's empty
             tempCleanupLoggingTypes.Clear();
@@ -264,7 +284,7 @@ public class SessionManager : IHasSessionData, ISessionManager
     {
         for (int i = 0; i < allSessions.Count; i++)
         {
-            if (AllSessions[i].IsCurrentlyPausing(map))
+            if (allSessions[i].IsCurrentlyPausing(map))
                 return true;
         }
 
